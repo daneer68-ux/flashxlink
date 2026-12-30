@@ -22,8 +22,9 @@ export function getOwnerUpiConfig(): { pa: string; pn: string } {
 }
 
 /**
- * Verifies X-UPI-Relay-Secret using HMAC-SHA256 over the exact raw request body bytes.
- * Supports optional "sha256=" prefix while enforcing constant-time digest comparison.
+ * Verifies X-UPI-Relay-Secret against UPI_RELAY_SECRET accepting either:
+ * 1) lowercase hex HMAC-SHA256 digest of exact raw JSON body bytes (optional "sha256=" prefix), OR
+ * 2) exact plain UPI_RELAY_SECRET compared with crypto.timingSafeEqual (safe over HTTPS).
  */
 export function verifyUpiRelaySignature(
   rawBody: Buffer | string,
@@ -32,15 +33,25 @@ export function verifyUpiRelaySignature(
 ): boolean {
   if (!headerSignature || !secret) return false;
 
-  const cleanSig = headerSignature.trim().replace(/^sha256=/i, '').toLowerCase();
-  if (!/^[a-f0-9]{64}$/.test(cleanSig)) return false;
+  const trimmed = headerSignature.trim();
+  const cleanHex = trimmed.replace(/^sha256=/i, '').toLowerCase();
+  if (/^[a-f0-9]{64}$/.test(cleanHex)) {
+    const expectedHex = crypto.createHmac('sha256', secret).update(rawBody).digest('hex');
+    try {
+      if (crypto.timingSafeEqual(Buffer.from(expectedHex, 'hex'), Buffer.from(cleanHex, 'hex'))) {
+        return true;
+      }
+    } catch {
+      // Fall through to plain secret comparison
+    }
+  }
 
-  const expectedHex = crypto.createHmac('sha256', secret).update(rawBody).digest('hex');
-  try {
-    return crypto.timingSafeEqual(Buffer.from(expectedHex, 'hex'), Buffer.from(cleanSig, 'hex'));
-  } catch {
+  const expectedBuf = Buffer.from(secret, 'utf8');
+  const providedBuf = Buffer.from(trimmed, 'utf8');
+  if (expectedBuf.length !== providedBuf.length) {
     return false;
   }
+  return crypto.timingSafeEqual(expectedBuf, providedBuf);
 }
 
 /** Builds a standard Android/iOS UPI deep-link URI encoding exact whole-rupee payable amount. */

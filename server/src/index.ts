@@ -14,6 +14,9 @@ import fileRoutes from './routes/files';
 import clipboardRoutes from './routes/clipboard';
 import networkRoutes, { getPrimaryLanIp } from './routes/network';
 import roomRoutes from './routes/rooms';
+import shopRoutes from './routes/shop';
+import billingRoutes, { handleRazorpayWebhook } from './routes/billing';
+import adminRoutes from './routes/admin';
 import { prisma, ensureDatabaseSchema } from './config/db';
 import { getRoomMeta } from './utils/roomMeta';
 
@@ -54,11 +57,13 @@ app.set('trust proxy', 1);
 app.use(
   cors({
     origin: corsOriginResolver,
-    methods: ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS'],
-    allowedHeaders: ['Content-Type', 'Authorization'],
+    methods: ['GET', 'POST', 'PATCH', 'PUT', 'DELETE', 'OPTIONS'],
+    allowedHeaders: ['Content-Type', 'Authorization', 'X-Razorpay-Signature', 'X-Razorpay-Event-Id'],
     credentials: true,
   })
 );
+// Raw body parser for Razorpay Webhook BEFORE express.json() so HMAC-SHA256 verifies exact bytes
+app.post('/api/webhooks/razorpay', express.raw({ type: 'application/json' }), handleRazorpayWebhook);
 app.use(express.json());
 
 const server = http.createServer(app);
@@ -88,6 +93,9 @@ app.use('/api/files', fileRoutes);
 app.use('/api/clipboard', clipboardRoutes);
 app.use('/api/network', networkRoutes);
 app.use('/api/rooms', roomRoutes);
+app.use('/api/shop', shopRoutes);
+app.use('/api/billing', billingRoutes);
+app.use('/api/admin', adminRoutes);
 
 // Single-port static serving of compiled frontend (active automatically in production or when dist exists unless SERVE_CLIENT=false)
 const clientDistDir = path.resolve(__dirname, '../../dist');
@@ -265,7 +273,7 @@ io.on('connection', (socket) => {
     socket.to(data.chatId).emit('chat-cleared', data);
   });
 
-  // Single Message Expired or Deleted
+  // Single Message / File / PrintJob Deleted for Everyone (syncs across clients immediately)
   socket.on('message-deleted', async (data: { messageId: string; chatId: string }) => {
     const meta = data.chatId ? await getRoomMeta(data.chatId) : null;
     if (meta?.mode === 'dropbox') {
@@ -273,6 +281,16 @@ io.on('connection', (socket) => {
       return;
     }
     socket.to(data.chatId).emit('message-deleted', data);
+  });
+
+  socket.on('item:deleted', async (data: { itemType?: string; id: string; chatId?: string; shopId?: string }) => {
+    if (!data?.chatId) return;
+    const meta = await getRoomMeta(data.chatId);
+    if (meta?.mode === 'dropbox') {
+      if (meta.ownerId) io.to(meta.ownerId).emit('item:deleted', data);
+      return;
+    }
+    socket.to(data.chatId).emit('item:deleted', data);
   });
 
   // WebRTC P2P Signaling relay (for direct file transfer)

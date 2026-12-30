@@ -77,3 +77,97 @@ model FileTransfer {
   direction   String   // send | receive
   createdAt   DateTime @default(now())
 }
+
+model Plan {
+  id             String   @id
+  code           String   @unique // free | standard
+  name           String
+  priceInr       Int      @map("price_inr") // Whole INR rupees (>= 0)
+  durationDays   Int      @default(30) @map("duration_days")
+  dailyFileLimit Int      @map("daily_file_limit") // -1 means unlimited
+  maxFileMb      Int      @map("max_file_mb")
+  createdAt      DateTime @default(now())
+}
+
+model Shop {
+  id                    String        @id @default(uuid())
+  ownerUserId           String        @unique @map("owner_user_id")
+  slug                  String        @unique
+  name                  String
+  chatId                String        @unique @map("chat_id")
+  customPriceInr        Int?          @map("custom_price_inr") // Admin-only whole INR custom rate
+  planCode              String        @default("free") @map("plan_code")
+  subscriptionStatus    String        @default("active") @map("subscription_status")
+  subscriptionExpiresAt DateTime?     @map("subscription_expires_at")
+  createdAt             DateTime      @default(now())
+  updatedAt             DateTime      @updatedAt
+  jobs                  PrintJob[]
+  payments              Payment[]
+  ledgerEntries         LedgerEntry[]
+}
+
+model PrintJob {
+  id             String   @id @default(uuid())
+  shopId         String   @map("shop_id")
+  shop           Shop     @relation(fields: [shopId], references: [id])
+  customerUserId String   @map("customer_user_id")
+  customerName   String   @map("customer_name")
+  customerTag    String   @default("Guest-0000") @map("customer_tag")
+  fileName       String   @map("file_name")
+  fileUrl        String   @map("file_url")
+  fileSize       Int      @map("file_size")
+  copies         Int      @default(1)
+  colorMode      String   @default("bw") @map("color_mode") // bw | color
+  sides          String   @default("single") // single | double
+  note           String?
+  status         String   @default("pending") // pending | printing | printed
+  isGhost        Boolean  @default(false) @map("is_ghost")
+  createdAt      DateTime @default(now())
+  expiresAt      DateTime @map("expires_at")
+}
+
+model Coupon {
+  id          String   @id @default(uuid())
+  code        String   @unique
+  discountInr Int      @map("discount_inr") // Whole INR rupees (>= 0)
+  isActive    Boolean  @default(true) @map("is_active")
+  createdAt   DateTime @default(now())
+}
+
+model Payment {
+  id                String       @id @default(uuid())
+  shopId            String       @map("shop_id")
+  shop              Shop         @relation(fields: [shopId], references: [id])
+  planCode          String       @map("plan_code")
+  baseAmountInr     Int          @map("base_amount_inr")
+  discountInr       Int          @default(0) @map("discount_inr")
+  amountInr         Int          @map("amount_inr") // Whole INR rupees (>= 0)
+  couponCode        String?      @map("coupon_code")
+  status            String       @default("CREATED") // CREATED | PAID | FAILED
+  razorpayOrderId   String       @unique @map("razorpay_order_id")
+  razorpayPaymentId String?      @map("razorpay_payment_id")
+  createdAt         DateTime     @default(now())
+  paidAt            DateTime?    @map("paid_at")
+  ledgerEntry       LedgerEntry?
+}
+
+model LedgerEntry {
+  id          String   @id @default(uuid())
+  shopId      String   @map("shop_id")
+  shop        Shop     @relation(fields: [shopId], references: [id])
+  paymentId   String   @unique @map("payment_id")
+  payment     Payment  @relation(fields: [paymentId], references: [id])
+  entryType   String   @default("SUBSCRIPTION_CREDIT") @map("entry_type")
+  amountInr   Int      @map("amount_inr") // Whole INR rupees (>= 0)
+  description String
+  createdAt   DateTime @default(now())
+}
+
+model WebhookEvent {
+  id                String   @id @default(uuid())
+  webhookEventId    String   @unique @map("webhook_event_id")
+  eventType         String   @map("event_type")
+  razorpayOrderId   String?  @map("razorpay_order_id")
+  razorpayPaymentId String?  @map("razorpay_payment_id")
+  processedAt       DateTime @default(now()) @map("processed_at")
+}

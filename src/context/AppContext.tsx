@@ -4,6 +4,7 @@ import { audioService } from '../services/audioService';
 export type ActiveTab =
   | 'home'
   | 'chat'
+  | 'shop'
   | 'transfer'
   | 'clipboard'
   | 'notes'

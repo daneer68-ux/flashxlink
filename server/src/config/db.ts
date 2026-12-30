@@ -12,9 +12,11 @@ export const prisma = new PrismaClient(
     : undefined
 );
 
+export const STANDARD_PLAN_PRICE_INR = 169;
+
 /**
- * Ensures core SQLite tables exist on fresh cloud disks/ephemeral environments
- * even before external migration tools run.
+ * Ensures core & Print Shop SaaS tables exist (with whole-rupee CHECK constraints)
+ * on fresh cloud disks/ephemeral environments, and seeds Free (₹0) & Standard (₹169) plans.
  */
 export async function ensureDatabaseSchema(): Promise<void> {
   const statements = [
@@ -78,11 +80,151 @@ export async function ensureDatabaseSchema(): Promise<void> {
       "createdAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
       FOREIGN KEY ("deviceId") REFERENCES "Device"("id") ON DELETE RESTRICT ON UPDATE CASCADE
     )`,
+    `CREATE TABLE IF NOT EXISTS "Plan" (
+      "id" TEXT NOT NULL PRIMARY KEY,
+      "code" TEXT NOT NULL UNIQUE,
+      "name" TEXT NOT NULL,
+      "price_inr" INTEGER NOT NULL CHECK ("price_inr" >= 0),
+      "duration_days" INTEGER NOT NULL DEFAULT 30,
+      "daily_file_limit" INTEGER NOT NULL,
+      "max_file_mb" INTEGER NOT NULL,
+      "createdAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+    )`,
+    `CREATE TABLE IF NOT EXISTS "Shop" (
+      "id" TEXT NOT NULL PRIMARY KEY,
+      "owner_user_id" TEXT NOT NULL UNIQUE,
+      "slug" TEXT NOT NULL UNIQUE,
+      "name" TEXT NOT NULL,
+      "chat_id" TEXT NOT NULL UNIQUE,
+      "custom_price_inr" INTEGER CHECK ("custom_price_inr" IS NULL OR "custom_price_inr" >= 0),
+      "plan_code" TEXT NOT NULL DEFAULT 'free',
+      "subscription_status" TEXT NOT NULL DEFAULT 'active',
+      "subscription_expires_at" DATETIME,
+      "createdAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      "updatedAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+    )`,
+    `CREATE TABLE IF NOT EXISTS "PrintJob" (
+      "id" TEXT NOT NULL PRIMARY KEY,
+      "shop_id" TEXT NOT NULL,
+      "customer_user_id" TEXT NOT NULL,
+      "customer_name" TEXT NOT NULL,
+      "customer_tag" TEXT NOT NULL DEFAULT 'Guest-0000',
+      "file_name" TEXT NOT NULL,
+      "file_url" TEXT NOT NULL,
+      "file_size" INTEGER NOT NULL,
+      "copies" INTEGER NOT NULL DEFAULT 1,
+      "color_mode" TEXT NOT NULL DEFAULT 'bw',
+      "sides" TEXT NOT NULL DEFAULT 'single',
+      "note" TEXT,
+      "status" TEXT NOT NULL DEFAULT 'pending',
+      "is_ghost" INTEGER NOT NULL DEFAULT 0,
+      "createdAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      "expires_at" DATETIME NOT NULL,
+      FOREIGN KEY ("shop_id") REFERENCES "Shop"("id") ON DELETE RESTRICT ON UPDATE CASCADE
+    )`,
+    `CREATE TABLE IF NOT EXISTS "Coupon" (
+      "id" TEXT NOT NULL PRIMARY KEY,
+      "code" TEXT NOT NULL UNIQUE,
+      "discount_inr" INTEGER NOT NULL CHECK ("discount_inr" >= 0),
+      "is_active" INTEGER NOT NULL DEFAULT 1,
+      "createdAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+    )`,
+    `CREATE TABLE IF NOT EXISTS "Payment" (
+      "id" TEXT NOT NULL PRIMARY KEY,
+      "shop_id" TEXT NOT NULL,
+      "plan_code" TEXT NOT NULL,
+      "base_amount_inr" INTEGER NOT NULL CHECK ("base_amount_inr" >= 0),
+      "discount_inr" INTEGER NOT NULL DEFAULT 0 CHECK ("discount_inr" >= 0),
+      "amount_inr" INTEGER NOT NULL CHECK ("amount_inr" >= 0),
+      "coupon_code" TEXT,
+      "status" TEXT NOT NULL DEFAULT 'CREATED',
+      "razorpay_order_id" TEXT NOT NULL UNIQUE,
+      "razorpay_payment_id" TEXT,
+      "createdAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      "paid_at" DATETIME,
+      FOREIGN KEY ("shop_id") REFERENCES "Shop"("id") ON DELETE RESTRICT ON UPDATE CASCADE
+    )`,
+    `CREATE TABLE IF NOT EXISTS "LedgerEntry" (
+      "id" TEXT NOT NULL PRIMARY KEY,
+      "shop_id" TEXT NOT NULL,
+      "payment_id" TEXT NOT NULL UNIQUE,
+      "entry_type" TEXT NOT NULL DEFAULT 'SUBSCRIPTION_CREDIT',
+      "amount_inr" INTEGER NOT NULL CHECK ("amount_inr" >= 0),
+      "description" TEXT NOT NULL,
+      "createdAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      FOREIGN KEY ("shop_id") REFERENCES "Shop"("id") ON DELETE RESTRICT ON UPDATE CASCADE,
+      FOREIGN KEY ("payment_id") REFERENCES "Payment"("id") ON DELETE RESTRICT ON UPDATE CASCADE
+    )`,
+    `CREATE TABLE IF NOT EXISTS "WebhookEvent" (
+      "id" TEXT NOT NULL PRIMARY KEY,
+      "webhook_event_id" TEXT NOT NULL UNIQUE,
+      "event_type" TEXT NOT NULL,
+      "razorpay_order_id" TEXT,
+      "razorpay_payment_id" TEXT,
+      "processed_at" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+    )`,
   ];
 
   for (const sql of statements) {
     await prisma.$executeRawUnsafe(sql);
   }
+
+  // Idempotent column migrations for existing PrintJob SQLite databases
+  const printJobCols = await prisma.$queryRawUnsafe<Array<{ name: string }>>(
+    `PRAGMA table_info("PrintJob")`
+  );
+  const colNames = new Set(printJobCols.map((c) => c.name));
+  if (!colNames.has('customer_tag')) {
+    await prisma.$executeRawUnsafe(
+      `ALTER TABLE "PrintJob" ADD COLUMN "customer_tag" TEXT NOT NULL DEFAULT 'Guest-0000'`
+    );
+  }
+  if (!colNames.has('is_ghost')) {
+    await prisma.$executeRawUnsafe(
+      `ALTER TABLE "PrintJob" ADD COLUMN "is_ghost" INTEGER NOT NULL DEFAULT 0`
+    );
+  }
+
+  // Seed/ensure canonical Free (₹0) & Standard (₹169) plans
+  await prisma.plan.upsert({
+    where: { code: 'free' },
+    update: {
+      name: 'Free Starter',
+      priceInr: 0,
+      durationDays: 30,
+      dailyFileLimit: 20,
+      maxFileMb: 15,
+    },
+    create: {
+      id: 'plan_free',
+      code: 'free',
+      name: 'Free Starter',
+      priceInr: 0,
+      durationDays: 30,
+      dailyFileLimit: 20,
+      maxFileMb: 15,
+    },
+  });
+
+  await prisma.plan.upsert({
+    where: { code: 'standard' },
+    update: {
+      name: 'Standard Print Shop',
+      priceInr: STANDARD_PLAN_PRICE_INR,
+      durationDays: 30,
+      dailyFileLimit: -1,
+      maxFileMb: 100,
+    },
+    create: {
+      id: 'plan_standard',
+      code: 'standard',
+      name: 'Standard Print Shop',
+      priceInr: STANDARD_PLAN_PRICE_INR,
+      durationDays: 30,
+      dailyFileLimit: -1,
+      maxFileMb: 100,
+    },
+  });
 }
 
 export default prisma;

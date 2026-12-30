@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useState, useEffect } from 'react';
+import React, { createContext, useContext, useState, useEffect, useRef } from 'react';
 import { apiService } from '../services/apiService';
 import { webrtcService } from '../services/webrtcService';
 import { audioService } from '../services/audioService';
@@ -12,6 +12,7 @@ export interface UploadedFileResult {
   fileName: string;
   fileSize: number;
   mimeType?: string;
+  transferId?: string;
 }
 
 interface TransferContextType {
@@ -23,8 +24,16 @@ interface TransferContextType {
   currentFlashCode: string | null;
   generateNewFlashCode: () => Promise<string>;
   redeemFlashCode: (code: string) => Promise<boolean>;
-  initiateFileSend: (file: File, options?: { forceRelay?: boolean }) => Promise<UploadedFileResult | null>;
+  initiateFileSend: (
+    file: File,
+    options?: {
+      forceRelay?: boolean;
+      chatId?: string;
+      onProgress?: (progress: { percent: number; speedMBs: number; bytesTransferred: number }) => void;
+    }
+  ) => Promise<UploadedFileResult | null>;
   cancelTransfer: (id: string) => void;
+  removeTransfer: (idOrUrl: string) => void;
 }
 
 const TransferContext = createContext<TransferContextType | undefined>(undefined);
@@ -38,20 +47,113 @@ export const TransferProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   const [isQRScanModalOpen, setQRScanModalOpen] = useState<boolean>(false);
   const [currentFlashCode, setCurrentFlashCode] = useState<string | null>(null);
 
-  // Setup WebRTC connection signaling relay via Socket.IO
+  const activeTransfersRef = useRef<ActiveTransfer[]>([]);
+  activeTransfersRef.current = activeTransfers;
+
+  const removeTransfer = (idOrUrl: string) => {
+    if (!idOrUrl) return;
+    const p2pId = idOrUrl.startsWith('p2p://') ? idOrUrl.slice(6) : idOrUrl;
+    webrtcService.revokeReceivedBlob(p2pId);
+    setActiveTransfers((prev) =>
+      prev.filter((t) => {
+        const matches = t.id === idOrUrl || t.id === p2pId || t.fileUrl === idOrUrl || t.blobUrl === idOrUrl;
+        if (matches && t.blobUrl) {
+          try { URL.revokeObjectURL(t.blobUrl); } catch {}
+        }
+        return !matches;
+      })
+    );
+  };
+
+  // Setup WebRTC connection signaling relay + chunked receive callbacks via Socket.IO
   useEffect(() => {
     if (!socket || !currentUser) return;
 
-    webrtcService.init((signal) => {
-      const active = activeTransfers.find((t) => t.status === 'connecting' || t.status === 'transferring');
-      const peerId = active ? (active.senderId === currentUser.id ? active.receiverId : active.senderId) : null;
-      if (peerId) {
-        socket.emit('signal-send', {
-          targetUserId: peerId,
-          signal: { webrtc: signal },
+    webrtcService.init(
+      (signal) => {
+        const active = activeTransfersRef.current.find(
+          (t) => t.status === 'connecting' || t.status === 'transferring'
+        );
+        const peerId = active
+          ? active.senderId === currentUser.id
+            ? active.receiverId
+            : active.senderId
+          : null;
+        if (peerId) {
+          socket.emit('signal-send', {
+            targetUserId: peerId,
+            signal: { webrtc: signal },
+          });
+        }
+      },
+      undefined,
+      (receivedFile) => {
+        setActiveTransfers((prev) => {
+          const exists = prev.some((t) => t.id === receivedFile.transferId);
+          const completedItem: ActiveTransfer = {
+            id: receivedFile.transferId,
+            senderId: 'peer',
+            senderName: 'Peer',
+            fileName: receivedFile.fileName,
+            fileSize: receivedFile.fileSize,
+            bytesTransferred: receivedFile.fileSize,
+            progressPercent: 100,
+            transferSpeedMBs: 0,
+            status: 'completed',
+            transferMode: 'p2p',
+            direction: 'receive',
+            blobUrl: receivedFile.blobUrl,
+            fileUrl: `p2p://${receivedFile.transferId}`,
+            chatId: receivedFile.chatId,
+            startedAt: Date.now(),
+          };
+          return exists
+            ? prev.map((t) => (t.id === receivedFile.transferId ? completedItem : t))
+            : [completedItem, ...prev];
+        });
+        audioService.playReceive();
+        addToast({
+          type: 'success',
+          title: 'P2P File Ready ⚡',
+          description: `${receivedFile.fileName} received via direct stream.`,
+        });
+      },
+      (progress) => {
+        const tid = progress.transferId || 'rx_p2p';
+        setActiveTransfers((prev) => {
+          const exists = prev.some((t) => t.id === tid);
+          if (exists) {
+            return prev.map((t) =>
+              t.id === tid
+                ? {
+                    ...t,
+                    bytesTransferred: progress.bytesTransferred,
+                    progressPercent: progress.progressPercent,
+                    transferSpeedMBs: progress.speedMBs,
+                  }
+                : t
+            );
+          }
+          return [
+            {
+              id: tid,
+              senderId: 'peer',
+              senderName: 'Peer',
+              fileName: progress.fileName,
+              fileSize: progress.totalBytes,
+              bytesTransferred: progress.bytesTransferred,
+              progressPercent: progress.progressPercent,
+              transferSpeedMBs: progress.speedMBs,
+              status: 'transferring',
+              transferMode: 'p2p',
+              direction: 'receive',
+              startedAt: Date.now(),
+            },
+            ...prev,
+          ];
         });
       }
-    });
+    );
 
     const handleSignal = async (data: { senderSocketId: string; signal: any }) => {
       if (data.signal && data.signal.webrtc) {
@@ -70,11 +172,18 @@ export const TransferProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       }
     };
 
+    const handleItemDeleted = (payload: { id?: string; fileUrl?: string }) => {
+      if (payload?.id) removeTransfer(payload.id);
+      if (payload?.fileUrl) removeTransfer(payload.fileUrl);
+    };
+
     socket.on('signal-receive', handleSignal);
+    socket.on('item:deleted', handleItemDeleted);
     return () => {
       socket.off('signal-receive', handleSignal);
+      socket.off('item:deleted', handleItemDeleted);
     };
-  }, [socket, currentUser, activeTransfers]);
+  }, [socket, currentUser]);
 
   const generateNewFlashCode = async (): Promise<string> => {
     try {
@@ -118,12 +227,16 @@ export const TransferProvider: React.FC<{ children: React.ReactNode }> = ({ chil
 
   const initiateFileSend = async (
     file: File,
-    options?: { forceRelay?: boolean }
+    options?: {
+      forceRelay?: boolean;
+      chatId?: string;
+      onProgress?: (progress: { percent: number; speedMBs: number; bytesTransferred: number }) => void;
+    }
   ): Promise<UploadedFileResult | null> => {
     if (!currentUser) return null;
 
-    const transferId = 'tr_' + Date.now();
-    const useDirectP2P = !options?.forceRelay && webrtcService.isP2PConnected();
+    const transferId = `tr_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+    const canTryP2P = !options?.forceRelay && webrtcService.isP2PConnected();
 
     const newTransfer: ActiveTransfer = {
       id: transferId,
@@ -131,68 +244,106 @@ export const TransferProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       senderName: currentUser.displayName,
       fileName: file.name,
       fileSize: file.size,
+      bytesTransferred: 0,
       progressPercent: 0,
       transferSpeedMBs: 0,
       status: 'transferring',
-      transferMode: useDirectP2P ? 'p2p' : 'flashcode',
+      transferMode: canTryP2P ? 'p2p' : 'flashcode',
+      direction: 'send',
+      chatId: options?.chatId,
       startedAt: Date.now(),
     };
 
-    setActiveTransfers((prev) => [newTransfer, ...prev]);
+    setActiveTransfers((prev) => [newTransfer, ...prev.slice(0, 9)]);
+
+    if (canTryP2P) {
+      try {
+        await webrtcService.sendFile(
+          file,
+          (progress) => {
+            setActiveTransfers((prev) =>
+              prev.map((t) =>
+                t.id === transferId
+                  ? {
+                      ...t,
+                      bytesTransferred: progress.bytesTransferred,
+                      progressPercent: progress.progressPercent,
+                      transferSpeedMBs: progress.speedMBs,
+                      status: progress.progressPercent >= 100 ? 'completed' : 'transferring',
+                    }
+                  : t
+              )
+            );
+            options?.onProgress?.({
+              percent: progress.progressPercent,
+              speedMBs: progress.speedMBs,
+              bytesTransferred: progress.bytesTransferred,
+            });
+          },
+          { transferId, chatId: options?.chatId }
+        );
+        const localPreviewUrl = URL.createObjectURL(file);
+        setActiveTransfers((prev) =>
+          prev.map((t) => (t.id === transferId ? { ...t, blobUrl: localPreviewUrl, status: 'completed' } : t))
+        );
+        audioService.playFlashcodeSuccess();
+        addToast({ type: 'success', title: 'Transfer Complete ⚡', description: `${file.name} streamed via Direct P2P!` });
+        return {
+          url: `p2p://${transferId}`,
+          fileName: file.name,
+          fileSize: file.size,
+          mimeType: file.type,
+          transferId,
+        };
+      } catch (p2pErr) {
+        console.warn('[Transfer] WebRTC P2P interrupted, falling back to 4x parallel HTTP chunked stream:', p2pErr);
+        setActiveTransfers((prev) =>
+          prev.map((t) =>
+            t.id === transferId ? { ...t, transferMode: 'flashcode', progressPercent: 0 } : t
+          )
+        );
+      }
+    }
 
     try {
-      if (useDirectP2P) {
-        const buffer = await file.arrayBuffer();
-        await webrtcService.sendFile(buffer, (progress) => {
-          setActiveTransfers((prev) =>
-            prev.map((t) =>
-              t.id === transferId
-                ? {
-                    ...t,
-                    progressPercent: progress.progressPercent,
-                    transferSpeedMBs: progress.speedMBs,
-                    status: progress.progressPercent >= 100 ? 'completed' : 'transferring',
-                  }
-                : t
-            )
-          );
-        });
-        audioService.playFlashcodeSuccess();
-        addToast({ type: 'success', title: 'Transfer Complete ⚡', description: `${file.name} sent via Direct P2P!` });
-        return { url: '', fileName: file.name, fileSize: file.size, mimeType: file.type };
-      }
-
-      // Upload to server relay so recipient(s) can download or preview/print from chat immediately
-      const startTime = Date.now();
-      const uploadRes = await apiService.uploadFile(file, (percent) => {
-        const elapsed = (Date.now() - startTime) / 1000 || 0.01;
-        const speed = parseFloat(((file.size * (percent / 100)) / (1024 * 1024) / elapsed).toFixed(1));
-
+      const uploadRes = await apiService.uploadFileChunked(file, (p) => {
         setActiveTransfers((prev) =>
           prev.map((t) =>
             t.id === transferId
               ? {
                   ...t,
-                  progressPercent: percent,
-                  transferSpeedMBs: speed,
-                  status: percent >= 100 ? 'completed' : 'transferring',
+                  bytesTransferred: p.bytesTransferred,
+                  progressPercent: p.percent,
+                  transferSpeedMBs: p.speedMBs,
+                  status: p.percent >= 100 ? 'completed' : 'transferring',
+                  fileUrl: t.fileUrl,
                 }
               : t
           )
         );
+        options?.onProgress?.(p);
       });
 
+      setActiveTransfers((prev) =>
+        prev.map((t) =>
+          t.id === transferId
+            ? { ...t, fileUrl: uploadRes.url, progressPercent: 100, status: 'completed' }
+            : t
+        )
+      );
+
       audioService.playFlashcodeSuccess();
-      addToast({ type: 'success', title: 'File Sent ⚡', description: `${file.name} ready in chat!` });
+      addToast({ type: 'success', title: 'File Ready ⚡', description: `${file.name} streamed cleanly!` });
 
       return {
         url: uploadRes.url,
         fileName: uploadRes.fileName || file.name,
         fileSize: uploadRes.fileSize || file.size,
         mimeType: uploadRes.mimeType || file.type,
+        transferId,
       };
     } catch (err: any) {
-      console.warn('[Transfer] Transfer failed:', err);
+      console.warn('[Transfer] Chunked upload failed:', err);
       setActiveTransfers((prev) => prev.map((t) => (t.id === transferId ? { ...t, status: 'failed' } : t)));
       addToast({ type: 'error', title: 'Transfer Failed', description: err.message || 'Could not send file' });
       return null;
@@ -200,7 +351,6 @@ export const TransferProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   };
 
   const cancelTransfer = (id: string) => {
-    webrtcService.close();
     setActiveTransfers((prev) => prev.map((t) => (t.id === id ? { ...t, status: 'cancelled' } : t)));
     addToast({ type: 'warn', title: 'Transfer Cancelled' });
   };
@@ -218,6 +368,7 @@ export const TransferProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         redeemFlashCode,
         initiateFileSend,
         cancelTransfer,
+        removeTransfer,
       }}
     >
       {children}

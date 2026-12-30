@@ -3,6 +3,7 @@ import { prisma } from '../config/db';
 import { authMiddleware, AuthRequest } from '../middleware/auth';
 import { getRoomMeta } from '../utils/roomMeta';
 import { decodeMessageContent, encodeMessageContent } from '../utils/messageCodec';
+import { deleteStoredFileIfUnreferenced } from '../utils/fileStorage';
 
 const router = Router();
 
@@ -387,9 +388,17 @@ router.post('/clear', authMiddleware, async (req: AuthRequest, res: Response): P
 
     // In Drop-Box mode, a customer can only wipe their OWN messages so they never erase someone else's print job
     if (meta?.mode === 'dropbox' && meta.ownerId !== userId) {
+      const ownMessages = await prisma.message.findMany({
+        where: { chatId: String(chatId), senderId: userId },
+      });
+      const ownFileUrls = ownMessages
+        .map((m) => decodeMessageContent(m.content).fileUrl)
+        .filter((u): u is string => Boolean(u));
+
       await prisma.message.deleteMany({
         where: { chatId: String(chatId), senderId: userId },
       });
+      await Promise.all(ownFileUrls.map((u) => deleteStoredFileIfUnreferenced(u)));
 
       if (io) {
         io.to(userId).emit('chat-cleared', { chatId: String(chatId) });
@@ -398,9 +407,17 @@ router.post('/clear', authMiddleware, async (req: AuthRequest, res: Response): P
       return;
     }
 
+    const allChatMessages = await prisma.message.findMany({
+      where: { chatId: String(chatId) },
+    });
+    const fileUrls = allChatMessages
+      .map((m) => decodeMessageContent(m.content).fileUrl)
+      .filter((u): u is string => Boolean(u));
+
     await prisma.message.deleteMany({
       where: { chatId: String(chatId) },
     });
+    await Promise.all(fileUrls.map((u) => deleteStoredFileIfUnreferenced(u)));
 
     if (io) {
       const chat = await prisma.chat.findUnique({ where: { id: String(chatId) } });
@@ -420,31 +437,108 @@ router.post('/clear', authMiddleware, async (req: AuthRequest, res: Response): P
   }
 });
 
-// REST Route: Delete a single message
+// Helper: Delete any single message or attachment for everyone (even after seen/downloaded) and purge file blob
+async function performMessageDeleteForEveryone(
+  req: AuthRequest,
+  res: Response,
+  messageId: string,
+  rawChatId?: string,
+  fallbackFileUrl?: string
+) {
+  const userId = req.userId!;
+  const existing = await prisma.message.findUnique({ where: { id: messageId } });
+  const chatId = existing?.chatId || (rawChatId ? String(rawChatId) : undefined);
+
+  if (existing && chatId) {
+    const meta = await getRoomMeta(chatId);
+    const chat = await prisma.chat.findUnique({ where: { id: chatId } });
+    const parts = chat?.participants.split(',').filter(Boolean) || [];
+    if (!parts.includes(userId)) {
+      res.status(403).json({ error: 'Access denied' });
+      return;
+    }
+    if (meta?.mode === 'dropbox' && meta.ownerId !== userId && existing.senderId !== userId) {
+      res.status(403).json({ error: 'Drop-Box customers can only delete their own items' });
+      return;
+    }
+  }
+
+  const decodedFileUrl = existing ? decodeMessageContent(existing.content).fileUrl : fallbackFileUrl;
+
+  if (existing) {
+    await prisma.message.deleteMany({ where: { id: messageId } });
+  }
+
+  if (decodedFileUrl) {
+    await deleteStoredFileIfUnreferenced(decodedFileUrl);
+  }
+
+  const io = req.app.get('io');
+  if (io && chatId) {
+    const meta = await getRoomMeta(chatId);
+    const chat = await prisma.chat.findUnique({ where: { id: chatId } });
+    const parts = chat?.participants.split(',').filter(Boolean) || [];
+
+    const legacyPayload = { messageId, chatId };
+    const unifiedPayload = {
+      itemType: 'message',
+      id: messageId,
+      messageId,
+      chatId,
+      fileUrl: decodedFileUrl,
+    };
+
+    if (meta?.mode === 'dropbox') {
+      const targets = new Set<string>([userId]);
+      if (meta.ownerId) targets.add(meta.ownerId);
+      if (existing?.senderId) targets.add(existing.senderId);
+      if (decodedFileUrl) {
+        const refJobs = await prisma.printJob.findMany({ where: { fileUrl: decodedFileUrl.split('?')[0] } });
+        refJobs.forEach((j) => targets.add(j.customerUserId));
+      }
+      for (const target of targets) {
+        io.to(target).emit('message-deleted', legacyPayload);
+        io.to(target).emit('item:deleted', unifiedPayload);
+      }
+    } else {
+      let broadcast = io.to(chatId);
+      for (const pid of parts) {
+        broadcast = broadcast.to(pid);
+      }
+      broadcast.emit('message-deleted', legacyPayload);
+      broadcast.emit('item:deleted', unifiedPayload);
+    }
+  }
+
+  res.json({ success: true, deletedId: messageId });
+}
+
+// REST Route: Delete a single message/file for everyone at any time (even after seen/downloaded)
 router.post('/delete', authMiddleware, async (req: AuthRequest, res: Response): Promise<void> => {
   try {
-    const { messageId, chatId } = req.body;
+    const { messageId, chatId, fileUrl } = req.body as {
+      messageId?: string;
+      chatId?: string;
+      fileUrl?: string;
+    };
     if (!messageId) {
       res.status(400).json({ error: 'Message ID is required' });
       return;
     }
-
-    await prisma.message.deleteMany({
-      where: { id: String(messageId) },
-    });
-
-    const io = req.app.get('io');
-    if (io && chatId) {
-      const meta = await getRoomMeta(String(chatId));
-      if (meta?.mode === 'dropbox' && meta.ownerId) {
-        io.to(meta.ownerId).emit('message-deleted', { messageId: String(messageId), chatId: String(chatId) });
-      } else {
-        io.to(String(chatId)).emit('message-deleted', { messageId: String(messageId), chatId: String(chatId) });
-      }
-    }
-
-    res.json({ success: true });
+    await performMessageDeleteForEveryone(req, res, String(messageId), chatId, fileUrl);
   } catch (err: any) {
+    console.error('[Messages] Delete error:', err);
+    res.status(500).json({ error: 'Failed to delete message' });
+  }
+});
+
+router.delete('/:messageId', authMiddleware, async (req: AuthRequest, res: Response): Promise<void> => {
+  try {
+    const { messageId } = req.params;
+    const chatId = req.query.chatId ? String(req.query.chatId) : undefined;
+    await performMessageDeleteForEveryone(req, res, String(messageId), chatId);
+  } catch (err: any) {
+    console.error('[Messages] Delete error:', err);
     res.status(500).json({ error: 'Failed to delete message' });
   }
 });

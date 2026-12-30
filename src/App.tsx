@@ -16,6 +16,9 @@ import { FlashCodeModal } from './components/transfer/FlashCodeModal';
 import { QRScanModal } from './components/transfer/QRScanModal';
 import { ClipboardView } from './components/clipboard/ClipboardView';
 import { SettingsView } from './components/settings/SettingsView';
+import { ShopDashboardView } from './components/shop/ShopDashboardView';
+import { ShopCustomerView } from './components/shop/ShopCustomerView';
+import { AdminView } from './components/admin/AdminView';
 import { ErrorBoundary } from './components/common/ErrorBoundary';
 import { useTransfer } from './context/TransferContext';
 import {
@@ -27,6 +30,7 @@ import {
   QrCode,
   Clipboard,
   Settings,
+  Printer,
 } from 'lucide-react';
 
 const MainLayout: React.FC = () => {
@@ -92,8 +96,10 @@ const MainLayout: React.FC = () => {
     switch (activeTab) {
       case 'home': return <HomeView />;
       case 'chat': return <ChatContainer />;
+      case 'shop': return <ShopDashboardView />;
       case 'transfer': return <HomeView />;
       case 'clipboard': return <ClipboardView />;
+      case 'admin': return <AdminView />;
       case 'settings': return <SettingsView />;
       default: return <HomeView />;
     }
@@ -113,28 +119,28 @@ const MainLayout: React.FC = () => {
         {/* Mobile Bottom Navigation Bar */}
         <nav
           aria-label="Mobile Navigation"
-          className="md:hidden fixed bottom-0 left-0 right-0 z-30 h-16 bg-[#0E1015]/95 border-t border-white/10 backdrop-blur-2xl flex items-center justify-around px-2"
+          className="md:hidden fixed bottom-0 left-0 right-0 z-30 h-16 bg-[#0E1015]/95 border-t border-white/10 backdrop-blur-2xl flex items-center justify-between px-1"
         >
           <button
             type="button"
             onClick={() => setActiveTab('home')}
-            className={`flex flex-col items-center justify-center gap-0.5 px-3 py-1.5 rounded-xl text-[10px] font-medium transition-colors ${
+            className={`flex-1 min-w-0 flex flex-col items-center justify-center gap-0.5 px-1 py-1.5 rounded-xl text-[10px] font-medium transition-colors ${
               activeTab === 'home' || activeTab === 'transfer' ? 'text-[#FF7A00]' : 'text-slate-400 hover:text-white'
             }`}
           >
-            <Zap size={18} />
-            <span>Home</span>
+            <Zap size={17} />
+            <span className="truncate">Home</span>
           </button>
 
           <button
             type="button"
             onClick={() => setActiveTab('chat')}
-            className={`relative flex flex-col items-center justify-center gap-0.5 px-3 py-1.5 rounded-xl text-[10px] font-medium transition-colors ${
+            className={`flex-1 min-w-0 relative flex flex-col items-center justify-center gap-0.5 px-1 py-1.5 rounded-xl text-[10px] font-medium transition-colors ${
               activeTab === 'chat' ? 'text-[#FF7A00]' : 'text-slate-400 hover:text-white'
             }`}
           >
-            <MessageSquare size={18} />
-            <span>Chat</span>
+            <MessageSquare size={17} />
+            <span className="truncate">Chat</span>
             {totalUnreadCount > 0 && (
               <span className="absolute -top-0.5 right-1 min-w-[16px] h-4 px-1 rounded-full bg-[#FF7A00] text-white text-[9px] font-mono font-bold flex items-center justify-center">
                 {totalUnreadCount > 99 ? '99+' : totalUnreadCount}
@@ -144,33 +150,44 @@ const MainLayout: React.FC = () => {
 
           <button
             type="button"
-            onClick={() => setQRScanModalOpen(true)}
-            className="flex flex-col items-center justify-center gap-0.5 px-3 py-1.5 rounded-xl text-[10px] font-medium text-emerald-400 hover:text-emerald-300 transition-colors"
+            onClick={() => setActiveTab('shop')}
+            className={`flex-1 min-w-0 flex flex-col items-center justify-center gap-0.5 px-1 py-1.5 rounded-xl text-[10px] font-medium transition-colors ${
+              activeTab === 'shop' ? 'text-[#FF7A00]' : 'text-slate-400 hover:text-white'
+            }`}
           >
-            <QrCode size={18} />
-            <span>Scan QR</span>
+            <Printer size={17} />
+            <span className="truncate">Shop</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setQRScanModalOpen(true)}
+            className="flex-1 min-w-0 flex flex-col items-center justify-center gap-0.5 px-1 py-1.5 rounded-xl text-[10px] font-medium text-emerald-400 hover:text-emerald-300 transition-colors"
+          >
+            <QrCode size={17} />
+            <span className="truncate">Scan</span>
           </button>
 
           <button
             type="button"
             onClick={() => setActiveTab('clipboard')}
-            className={`flex flex-col items-center justify-center gap-0.5 px-3 py-1.5 rounded-xl text-[10px] font-medium transition-colors ${
+            className={`flex-1 min-w-0 flex flex-col items-center justify-center gap-0.5 px-1 py-1.5 rounded-xl text-[10px] font-medium transition-colors ${
               activeTab === 'clipboard' ? 'text-[#FF7A00]' : 'text-slate-400 hover:text-white'
             }`}
           >
-            <Clipboard size={18} />
-            <span>Clipboard</span>
+            <Clipboard size={17} />
+            <span className="truncate">Clips</span>
           </button>
 
           <button
             type="button"
             onClick={() => setActiveTab('settings')}
-            className={`flex flex-col items-center justify-center gap-0.5 px-3 py-1.5 rounded-xl text-[10px] font-medium transition-colors ${
+            className={`flex-1 min-w-0 flex flex-col items-center justify-center gap-0.5 px-1 py-1.5 rounded-xl text-[10px] font-medium transition-colors ${
               activeTab === 'settings' ? 'text-[#FF7A00]' : 'text-slate-400 hover:text-white'
             }`}
           >
-            <Settings size={18} />
-            <span>Settings</span>
+            <Settings size={17} />
+            <span className="truncate">Settings</span>
           </button>
         </nav>
       </div>
@@ -190,6 +207,28 @@ const RootView: React.FC = () => {
   const [joinError, setJoinError] = useState<string | null>(null);
   const [skipPairLoading, setSkipPairLoading] = useState<boolean>(false);
   const attemptedAutoJoinRef = useRef<boolean>(false);
+
+  const cleanPath = window.location.pathname.replace(/\/+$/, '') || '/';
+  const shopMatch = cleanPath.match(/^\/s\/([^/]+)$/);
+  const isAdminRoute = cleanPath === '/admin';
+
+  if (shopMatch) {
+    return (
+      <>
+        <ShopCustomerView slug={decodeURIComponent(shopMatch[1])} />
+        <ToastContainer />
+      </>
+    );
+  }
+
+  if (isAdminRoute) {
+    return (
+      <>
+        <AdminView />
+        <ToastContainer />
+      </>
+    );
+  }
 
   const urlParams = new URLSearchParams(window.location.search);
   const code = urlParams.get('code') || urlParams.get('pairCode');

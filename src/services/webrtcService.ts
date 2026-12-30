@@ -1,20 +1,49 @@
-const CHUNK_SIZE = 64 * 1024; // 64KB chunks
+const MIN_CHUNK_SIZE = 64 * 1024; // 64 KB
+const MAX_CHUNK_SIZE = 256 * 1024; // 256 KB
+const BUFFER_LOW_THRESHOLD = 512 * 1024; // 512 KB
+const BUFFER_HIGH_WATER = 2 * 1024 * 1024; // 2 MB backpressure ceiling
 
 export interface WebRTCTransferProgress {
+  transferId?: string;
   bytesTransferred: number;
   totalBytes: number;
   progressPercent: number;
   speedMBs: number;
 }
 
+export interface WebRTCReceivedFile {
+  transferId: string;
+  fileName: string;
+  fileSize: number;
+  mimeType: string;
+  blobUrl: string;
+  chatId?: string;
+}
+
 export type P2PConnectionState = 'idle' | 'connecting' | 'connected' | 'disconnected' | 'failed';
+
+interface IncomingTransferBuffer {
+  transferId: string;
+  fileName: string;
+  fileSize: number;
+  mimeType: string;
+  chatId?: string;
+  chunks: BlobPart[];
+  receivedBytes: number;
+  startedAt: number;
+}
 
 export class WebRTCService {
   private peerConnection: RTCPeerConnection | null = null;
   private dataChannel: RTCDataChannel | null = null;
   private sendSignalCallback: ((signal: any) => void) | null = null;
   private stateChangeCallback: ((state: P2PConnectionState) => void) | null = null;
+  private receiveProgressCallback: ((progress: WebRTCTransferProgress & { fileName: string }) => void) | null = null;
+  private fileReceivedCallback: ((file: WebRTCReceivedFile) => void) | null = null;
   private connectionState: P2PConnectionState = 'idle';
+
+  private incomingQueue: IncomingTransferBuffer[] = [];
+  private receivedBlobUrls = new Map<string, string>();
 
   private getIceServers(): RTCIceServer[] {
     const defaultServers: RTCIceServer[] = [
@@ -41,12 +70,14 @@ export class WebRTCService {
 
   public init(
     sendSignal: (signal: any) => void,
-    onStateChange?: (state: P2PConnectionState) => void
+    onStateChange?: (state: P2PConnectionState) => void,
+    onFileReceived?: (file: WebRTCReceivedFile) => void,
+    onReceiveProgress?: (progress: WebRTCTransferProgress & { fileName: string }) => void
   ) {
     this.sendSignalCallback = sendSignal;
-    if (onStateChange) {
-      this.stateChangeCallback = onStateChange;
-    }
+    if (onStateChange) this.stateChangeCallback = onStateChange;
+    if (onFileReceived) this.fileReceivedCallback = onFileReceived;
+    if (onReceiveProgress) this.receiveProgressCallback = onReceiveProgress;
   }
 
   private updateState(newState: P2PConnectionState) {
@@ -64,9 +95,99 @@ export class WebRTCService {
     return this.connectionState;
   }
 
-  /**
-   * Sender: Creates peer connection, opens DataChannel, creates offer
-   */
+  public getReceivedBlobUrl(transferId: string): string | undefined {
+    return this.receivedBlobUrls.get(transferId);
+  }
+
+  public revokeReceivedBlob(transferId: string) {
+    const url = this.receivedBlobUrls.get(transferId);
+    if (url) {
+      try { URL.revokeObjectURL(url); } catch {}
+      this.receivedBlobUrls.delete(transferId);
+    }
+    this.incomingQueue = this.incomingQueue.filter((item) => item.transferId !== transferId);
+  }
+
+  private attachDataChannelListeners(channel: RTCDataChannel) {
+    this.dataChannel = channel;
+    this.dataChannel.binaryType = 'arraybuffer';
+    this.dataChannel.bufferedAmountLowThreshold = BUFFER_LOW_THRESHOLD;
+
+    this.dataChannel.onopen = () => {
+      console.log('[WebRTC] DataChannel open (Direct P2P chunked stream ready)');
+      this.updateState('connected');
+    };
+
+    this.dataChannel.onclose = () => {
+      this.updateState('disconnected');
+    };
+
+    this.dataChannel.onmessage = (event) => {
+      if (typeof event.data === 'string') {
+        try {
+          const ctrl = JSON.parse(event.data);
+          if (ctrl.type === 'file-start') {
+            this.incomingQueue.push({
+              transferId: ctrl.transferId,
+              fileName: ctrl.fileName,
+              fileSize: ctrl.fileSize,
+              mimeType: ctrl.mimeType || 'application/octet-stream',
+              chatId: ctrl.chatId,
+              chunks: [],
+              receivedBytes: 0,
+              startedAt: Date.now(),
+            });
+          } else if (ctrl.type === 'file-end') {
+            const idx = this.incomingQueue.findIndex((i) => i.transferId === ctrl.transferId);
+            if (idx !== -1) {
+              const item = this.incomingQueue.splice(idx, 1)[0];
+              const blob = new Blob(item.chunks, { type: item.mimeType });
+              const blobUrl = URL.createObjectURL(blob);
+              this.receivedBlobUrls.set(item.transferId, blobUrl);
+              this.fileReceivedCallback?.({
+                transferId: item.transferId,
+                fileName: item.fileName,
+                fileSize: item.fileSize,
+                mimeType: item.mimeType,
+                blobUrl,
+                chatId: item.chatId,
+              });
+            }
+          }
+        } catch {
+          // Ignore malformed control messages
+        }
+        return;
+      }
+
+      const active = this.incomingQueue[0];
+      if (!active) return;
+      const chunkByteLen =
+        event.data instanceof ArrayBuffer
+          ? event.data.byteLength
+          : event.data instanceof Blob
+            ? event.data.size
+            : 0;
+
+      active.chunks.push(event.data);
+      active.receivedBytes += chunkByteLen;
+
+      const elapsed = Math.max(0.001, (Date.now() - active.startedAt) / 1000);
+      const speedMBs = parseFloat((active.receivedBytes / (1024 * 1024) / elapsed).toFixed(1));
+      const progressPercent =
+        active.fileSize > 0 ? Math.min(100, Math.round((active.receivedBytes / active.fileSize) * 100)) : 100;
+
+      this.receiveProgressCallback?.({
+        transferId: active.transferId,
+        fileName: active.fileName,
+        bytesTransferred: active.receivedBytes,
+        totalBytes: active.fileSize,
+        progressPercent,
+        speedMBs,
+      });
+    };
+  }
+
   public async createSenderOffer(): Promise<RTCSessionDescriptionInit> {
     this.close();
     this.updateState('connecting');
@@ -90,20 +211,8 @@ export class WebRTCService {
       }
     };
 
-    this.dataChannel = this.peerConnection.createDataChannel('flashTransfer', {
-      ordered: true,
-    });
-    this.dataChannel.binaryType = 'arraybuffer';
-
-    this.dataChannel.onopen = () => {
-      console.log('[WebRTC] Sender DataChannel opened successfully! (Direct P2P Active)');
-      this.updateState('connected');
-    };
-
-    this.dataChannel.onclose = () => {
-      console.log('[WebRTC] Sender DataChannel closed');
-      this.updateState('disconnected');
-    };
+    const channel = this.peerConnection.createDataChannel('flashTransfer', { ordered: true });
+    this.attachDataChannelListeners(channel);
 
     const offer = await this.peerConnection.createOffer();
     await this.peerConnection.setLocalDescription(offer);
@@ -111,9 +220,6 @@ export class WebRTCService {
     return offer;
   }
 
-  /**
-   * Receiver: Receives offer, creates answer
-   */
   public async createReceiverAnswer(offerSdp: RTCSessionDescriptionInit): Promise<RTCSessionDescriptionInit> {
     this.close();
     this.updateState('connecting');
@@ -138,18 +244,7 @@ export class WebRTCService {
     };
 
     this.peerConnection.ondatachannel = (event) => {
-      this.dataChannel = event.channel;
-      this.dataChannel.binaryType = 'arraybuffer';
-
-      this.dataChannel.onopen = () => {
-        console.log('[WebRTC] Receiver DataChannel established! (Direct P2P Active)');
-        this.updateState('connected');
-      };
-
-      this.dataChannel.onclose = () => {
-        console.log('[WebRTC] Receiver DataChannel closed');
-        this.updateState('disconnected');
-      };
+      this.attachDataChannelListeners(event.channel);
     };
 
     await this.peerConnection.setRemoteDescription(new RTCSessionDescription(offerSdp));
@@ -175,49 +270,93 @@ export class WebRTCService {
     }
   }
 
-  /**
-   * Sends binary buffer over the WebRTC DataChannel with progress listener
-   */
-  public sendFile(
-    fileBuffer: ArrayBuffer,
-    onProgress: (progress: WebRTCTransferProgress) => void
-  ): Promise<void> {
+  private waitForBufferDrain(channel: RTCDataChannel): Promise<void> {
+    if (channel.bufferedAmount < BUFFER_HIGH_WATER) {
+      return Promise.resolve();
+    }
     return new Promise((resolve, reject) => {
-      if (!this.dataChannel || this.dataChannel.readyState !== 'open') {
-        reject(new Error('WebRTC DataChannel is not open for direct P2P transfer'));
-        return;
+      const cleanup = () => {
+        channel.removeEventListener('bufferedamountlow', onLow);
+        channel.removeEventListener('close', onClose);
+      };
+      const onLow = () => {
+        cleanup();
+        resolve();
+      };
+      const onClose = () => {
+        cleanup();
+        reject(new Error('WebRTC DataChannel closed during transfer'));
+      };
+      channel.addEventListener('bufferedamountlow', onLow);
+      channel.addEventListener('close', onClose);
+    });
+  }
+
+  /**
+   * Streams a File over WebRTC DataChannel using 64 KB–256 KB slice reads (never loads full file into RAM)
+   * with bufferedAmountLowThreshold backpressure.
+   */
+  public async sendFile(
+    file: File | ArrayBuffer,
+    onProgress: (progress: WebRTCTransferProgress) => void,
+    options?: { transferId?: string; chatId?: string }
+  ): Promise<{ transferId: string }> {
+    const channel = this.dataChannel;
+    if (!channel || channel.readyState !== 'open') {
+      throw new Error('WebRTC DataChannel is not open for direct P2P transfer');
+    }
+
+    const isFile = typeof File !== 'undefined' && file instanceof File;
+    const totalBytes = isFile ? file.size : (file as ArrayBuffer).byteLength;
+    const fileName = isFile ? file.name : 'file.bin';
+    const mimeType = isFile ? file.type || 'application/octet-stream' : 'application/octet-stream';
+    const transferId = options?.transferId || `p2p_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+
+    // Adaptive chunk size between 64 KB and 256 KB
+    const chunkSize = totalBytes >= 4 * 1024 * 1024 ? MAX_CHUNK_SIZE : MIN_CHUNK_SIZE;
+    const startTime = Date.now();
+
+    channel.send(
+      JSON.stringify({
+        type: 'file-start',
+        transferId,
+        fileName,
+        fileSize: totalBytes,
+        mimeType,
+        chatId: options?.chatId,
+      })
+    );
+
+    let offset = 0;
+    while (offset < totalBytes) {
+      if (channel.readyState !== 'open') {
+        throw new Error('WebRTC DataChannel closed mid-transfer');
+      }
+      if (channel.bufferedAmount >= BUFFER_HIGH_WATER) {
+        await this.waitForBufferDrain(channel);
       }
 
-      const totalBytes = fileBuffer.byteLength;
-      let offset = 0;
-      const startTime = Date.now();
+      const end = Math.min(offset + chunkSize, totalBytes);
+      const chunkBuffer = isFile
+        ? await file.slice(offset, end).arrayBuffer()
+        : (file as ArrayBuffer).slice(offset, end);
 
-      const sendChunk = () => {
-        while (offset < totalBytes && this.dataChannel!.bufferedAmount < 16 * 1024 * 1024) {
-          const chunk = fileBuffer.slice(offset, offset + CHUNK_SIZE);
-          this.dataChannel!.send(chunk);
-          offset += chunk.byteLength;
+      channel.send(chunkBuffer);
+      offset = end;
 
-          const elapsed = (Date.now() - startTime) / 1000 || 0.001;
-          const speed = (offset / (1024 * 1024)) / elapsed;
+      const elapsed = Math.max(0.001, (Date.now() - startTime) / 1000);
+      const speedMBs = parseFloat((offset / (1024 * 1024) / elapsed).toFixed(1));
+      onProgress({
+        transferId,
+        bytesTransferred: offset,
+        totalBytes,
+        progressPercent: totalBytes > 0 ? Math.min(100, Math.round((offset / totalBytes) * 100)) : 100,
+        speedMBs,
+      });
+    }
 
-          onProgress({
-            bytesTransferred: offset,
-            totalBytes,
-            progressPercent: Math.round((offset / totalBytes) * 100),
-            speedMBs: parseFloat(speed.toFixed(1)),
-          });
-        }
-
-        if (offset < totalBytes) {
-          setTimeout(sendChunk, 5);
-        } else {
-          resolve();
-        }
-      };
-
-      sendChunk();
-    });
+    channel.send(JSON.stringify({ type: 'file-end', transferId }));
+    return { transferId };
   }
 
   public close() {

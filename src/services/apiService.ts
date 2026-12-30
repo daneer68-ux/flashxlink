@@ -139,15 +139,91 @@ class ApiService {
     return res.json();
   }
 
-  public async post<T>(path: string, body: any): Promise<T> {
+  public async post<T>(path: string, body: any, customToken?: string): Promise<T> {
+    const headers: Record<string, string> = {
+      ...(this.getHeaders() as Record<string, string>),
+    };
+    if (customToken) {
+      headers['Authorization'] = `Bearer ${customToken}`;
+    }
     const res = await this.fetchWithTimeout(`${this.baseUrl}${path}`, {
       method: 'POST',
+      headers,
+      body: JSON.stringify(body),
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      throw new Error(err.error || 'API Request failed');
+    }
+    return res.json();
+  }
+
+  public async getWithToken<T>(path: string, customToken: string): Promise<T> {
+    const res = await this.fetchWithTimeout(`${this.baseUrl}${path}`, {
+      method: 'GET',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${customToken}`,
+      },
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      throw new Error(err.error || 'API Request failed');
+    }
+    return res.json();
+  }
+
+  public async patch<T>(path: string, body: any): Promise<T> {
+    const res = await this.fetchWithTimeout(`${this.baseUrl}${path}`, {
+      method: 'PATCH',
       headers: this.getHeaders(),
       body: JSON.stringify(body),
     });
     if (!res.ok) {
       const err = await res.json().catch(() => ({}));
       throw new Error(err.error || 'API Request failed');
+    }
+    return res.json();
+  }
+
+  public async delete<T>(path: string, customToken?: string): Promise<T> {
+    const headers: Record<string, string> = {
+      ...(this.getHeaders() as Record<string, string>),
+    };
+    if (customToken) {
+      headers['Authorization'] = `Bearer ${customToken}`;
+    }
+    const res = await this.fetchWithTimeout(`${this.baseUrl}${path}`, {
+      method: 'DELETE',
+      headers,
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      throw new Error(err.error || 'API Request failed');
+    }
+    return res.json();
+  }
+
+  public async submitShopPrintJob(
+    slug: string,
+    formData: FormData
+  ): Promise<{ success: boolean; job: any }> {
+    const headers: HeadersInit = {};
+    if (this.token) {
+      headers['Authorization'] = `Bearer ${this.token}`;
+    }
+    const res = await this.fetchWithTimeout(
+      `${this.baseUrl}/shop/public/${encodeURIComponent(slug)}/submit`,
+      {
+        method: 'POST',
+        headers,
+        body: formData,
+      },
+      60000
+    );
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      throw new Error(err.error || 'Failed to submit print job');
     }
     return res.json();
   }
@@ -194,6 +270,116 @@ class ApiService {
       xhr.onerror = () => reject(new Error('Network error during upload'));
       xhr.send(formData);
     });
+  }
+
+  /**
+   * Parallel 4-worker chunked HTTP streaming upload.
+   * Reads File slices directly without loading whole files into browser or server RAM.
+   */
+  public async uploadFileChunked(
+    file: File,
+    onProgress?: (progress: { percent: number; speedMBs: number; bytesTransferred: number }) => void
+  ): Promise<{ url: string; fileName: string; fileSize: number; mimeType: string; transfer: any }> {
+    if (file.size < 256 * 1024) {
+      const startTime = Date.now();
+      const res = await this.uploadFile(file, (percent) => {
+        const bytesTransferred = Math.round(file.size * (percent / 100));
+        const elapsed = Math.max(0.001, (Date.now() - startTime) / 1000);
+        const speedMBs = parseFloat((bytesTransferred / (1024 * 1024) / elapsed).toFixed(1));
+        onProgress?.({ percent, speedMBs, bytesTransferred });
+      });
+      return {
+        url: res.url,
+        fileName: res.fileName || file.name,
+        fileSize: res.fileSize || file.size,
+        mimeType: res.mimeType || file.type || 'application/octet-stream',
+        transfer: res.transfer,
+      };
+    }
+
+    const chunkSize = file.size > 32 * 1024 * 1024 ? 1024 * 1024 : 512 * 1024;
+    const totalChunks = Math.max(1, Math.ceil(file.size / chunkSize));
+    const init = await this.post<{ uploadId: string; chunkSize: number; totalChunks: number }>(
+      '/files/chunked/init',
+      {
+        fileName: file.name,
+        fileSize: file.size,
+        mimeType: file.type || 'application/octet-stream',
+        chunkSize,
+        totalChunks,
+      }
+    );
+
+    const startTime = Date.now();
+    let completedBytes = 0;
+    let nextIndex = 0;
+    const CONCURRENCY = Math.min(4, totalChunks);
+
+    const uploadPart = async (index: number) => {
+      const start = index * chunkSize;
+      const end = Math.min(file.size, start + chunkSize);
+      const blobSlice = file.slice(start, end);
+
+      const headers: Record<string, string> = {
+        'Content-Type': 'application/octet-stream',
+      };
+      if (this.token) {
+        headers['Authorization'] = `Bearer ${this.token}`;
+      }
+
+      const res = await this.fetchWithTimeout(
+        `${this.baseUrl}/files/chunked/${encodeURIComponent(init.uploadId)}/part/${index}`,
+        {
+          method: 'PUT',
+          headers,
+          body: blobSlice,
+        },
+        60000
+      );
+
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        throw new Error(err.error || `Chunk ${index + 1}/${totalChunks} failed`);
+      }
+
+      completedBytes += end - start;
+      const elapsed = Math.max(0.001, (Date.now() - startTime) / 1000);
+      const speedMBs = parseFloat((completedBytes / (1024 * 1024) / elapsed).toFixed(1));
+      const percent = Math.min(99, Math.round((completedBytes / file.size) * 100));
+      onProgress?.({ percent, speedMBs, bytesTransferred: completedBytes });
+    };
+
+    try {
+      const workers = Array.from({ length: CONCURRENCY }, async () => {
+        while (nextIndex < totalChunks) {
+          const idx = nextIndex;
+          nextIndex += 1;
+          await uploadPart(idx);
+        }
+      });
+      await Promise.all(workers);
+
+      const finalized = await this.post<{
+        success: boolean;
+        url: string;
+        fileName: string;
+        fileSize: number;
+        mimeType: string;
+        transfer: any;
+      }>(`/files/chunked/${encodeURIComponent(init.uploadId)}/complete`, {});
+
+      const totalElapsed = Math.max(0.001, (Date.now() - startTime) / 1000);
+      onProgress?.({
+        percent: 100,
+        speedMBs: parseFloat((file.size / (1024 * 1024) / totalElapsed).toFixed(1)),
+        bytesTransferred: file.size,
+      });
+
+      return finalized;
+    } catch (err) {
+      this.delete(`/files/chunked/${encodeURIComponent(init.uploadId)}`).catch(() => {});
+      throw err;
+    }
   }
 }
 

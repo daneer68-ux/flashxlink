@@ -89,13 +89,14 @@ export const ChatContainer: React.FC = () => {
     setDisappearingTimer,
     isGhostMode,
     setIsGhostMode,
+    deleteMessageForEveryone,
     clearChatHistory,
     exportChatHistory,
   } = useChat();
 
   const { currentUser } = useAuth();
   const { setActiveTab, addToast } = useApp();
-  const { initiateFileSend, setQRScanModalOpen } = useTransfer();
+  const { activeTransfers, initiateFileSend, setQRScanModalOpen } = useTransfer();
 
   const [inputContent, setInputContent] = useState<string>('');
   const [isSending, setIsSending] = useState<boolean>(false);
@@ -266,8 +267,10 @@ export const ChatContainer: React.FC = () => {
   };
 
   const uploadAndSendFile = async (file: File) => {
-    addToast({ type: 'info', title: 'Uploading File...', description: file.name });
-    const uploaded = await initiateFileSend(file, { forceRelay: true });
+    const uploaded = await initiateFileSend(file, {
+      chatId: activeChat?.id,
+      forceRelay: activeMode !== 'direct',
+    });
     if (uploaded) {
       await sendMessage(
         'file',
@@ -796,7 +799,17 @@ export const ChatContainer: React.FC = () => {
                     ? 'bg-[#FF7A00]/20 text-[#FF7A00] border-[#FF7A00]/30'
                     : getSenderBadgeClass(msg.senderId);
                   const timeLeft = formatRemainingSeconds(msg.expiresAt);
-                  const resolvedDownloadUrl = msg.fileUrl ? apiService.resolveFileUrl(msg.fileUrl) : '';
+                  const isP2pFile = Boolean(msg.fileUrl && msg.fileUrl.startsWith('p2p://'));
+                  const p2pBlobUrl = isP2pFile && msg.fileUrl
+                    ? webrtcService.getReceivedBlobUrl(msg.fileUrl.slice(6)) ||
+                      activeTransfers.find((t) => t.fileUrl === msg.fileUrl)?.blobUrl ||
+                      ''
+                    : '';
+                  const resolvedDownloadUrl = isP2pFile
+                    ? p2pBlobUrl
+                    : msg.fileUrl
+                      ? apiService.resolveFileUrl(msg.fileUrl)
+                      : '';
 
                   return (
                     <div
@@ -837,15 +850,26 @@ export const ChatContainer: React.FC = () => {
                         )}
                       </div>
 
-                      <div className="relative flex items-center gap-2">
+                      <div className="relative flex items-center gap-1.5">
                         {isMe && (
-                          <button
-                            onClick={() => handleCopyMessage(msg.id, msg.content)}
-                            className="opacity-70 sm:opacity-0 sm:group-hover:opacity-100 p-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-slate-300 transition-all text-xs"
-                            title="Copy text"
-                          >
-                            {isCopied ? <Check size={12} className="text-emerald-400" /> : <Copy size={12} />}
-                          </button>
+                          <div className="opacity-80 sm:opacity-0 sm:group-hover:opacity-100 flex items-center gap-1 transition-all">
+                            <button
+                              type="button"
+                              onClick={() => handleCopyMessage(msg.id, msg.content)}
+                              className="p-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-slate-300 text-xs"
+                              title="Copy text"
+                            >
+                              {isCopied ? <Check size={12} className="text-emerald-400" /> : <Copy size={12} />}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => deleteMessageForEveryone(msg.id, msg.fileUrl)}
+                              className="p-1.5 rounded-lg bg-rose-500/15 hover:bg-rose-500/30 text-rose-300 text-xs"
+                              title="Delete for Everyone (anytime)"
+                            >
+                              <Trash2 size={12} />
+                            </button>
+                          </div>
                         )}
 
                         <div
@@ -904,7 +928,7 @@ export const ChatContainer: React.FC = () => {
                                     <Download size={13} /> Download
                                   </a>
                                   <a
-                                    href={`${resolvedDownloadUrl}?inline=1`}
+                                    href={isP2pFile ? resolvedDownloadUrl : `${resolvedDownloadUrl}?inline=1`}
                                     target="_blank"
                                     rel="noopener noreferrer"
                                     className="flex-1 py-1.5 px-2.5 rounded-xl bg-[#FF7A00]/80 hover:bg-[#FF7A00] text-[11px] font-semibold text-white flex items-center justify-center gap-1.5 transition-all"
@@ -942,11 +966,20 @@ export const ChatContainer: React.FC = () => {
                               </button>
                             )}
                             <button
+                              type="button"
                               onClick={() => handleCopyMessage(msg.id, msg.content)}
-                              className="opacity-70 sm:opacity-0 sm:group-hover:opacity-100 p-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-slate-300 transition-all text-xs"
+                              className="opacity-80 sm:opacity-0 sm:group-hover:opacity-100 p-1.5 rounded-lg bg-white/10 hover:bg-white/20 text-slate-300 transition-all text-xs"
                               title="Copy text"
                             >
                               {isCopied ? <Check size={12} className="text-emerald-400" /> : <Copy size={12} />}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => deleteMessageForEveryone(msg.id, msg.fileUrl)}
+                              className="opacity-80 sm:opacity-0 sm:group-hover:opacity-100 p-1.5 rounded-lg bg-rose-500/15 hover:bg-rose-500/30 text-rose-300 transition-all text-xs"
+                              title="Delete for Everyone (anytime)"
+                            >
+                              <Trash2 size={12} />
                             </button>
                           </div>
                         )}
@@ -1022,6 +1055,63 @@ export const ChatContainer: React.FC = () => {
                 >
                   Everyone (Notice)
                 </button>
+              </div>
+            )}
+
+            {/* Live Chunked Transfer Stream Progress Bar */}
+            {activeTransfers.some(
+              (t) =>
+                (t.status === 'transferring' || t.status === 'completed') &&
+                Date.now() - t.startedAt < 120000 &&
+                (!t.chatId || t.chatId === activeChat.id)
+            ) && (
+              <div className="px-3 sm:px-4 py-2 border-t border-white/10 bg-[#0E1015]/80 space-y-1.5">
+                {activeTransfers
+                  .filter(
+                    (t) =>
+                      (t.status === 'transferring' || t.status === 'completed') &&
+                      Date.now() - t.startedAt < 120000 &&
+                      (!t.chatId || t.chatId === activeChat.id)
+                  )
+                  .slice(0, 2)
+                  .map((t) => {
+                    const readyUrl =
+                      t.blobUrl ||
+                      (t.fileUrl && !t.fileUrl.startsWith('p2p://')
+                        ? apiService.resolveFileUrl(t.fileUrl)
+                        : '');
+                    return (
+                      <div key={t.id} className="text-[11px] space-y-1">
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="flex items-center gap-2 min-w-0">
+                            <span className="px-1.5 py-0.5 rounded bg-[#FF7A00]/20 text-[#FF7A00] font-mono text-[9px] font-bold shrink-0">
+                              {t.transferMode === 'p2p' ? 'P2P Stream' : '4x Chunked'}
+                            </span>
+                            <span className="text-white font-medium truncate">{t.fileName}</span>
+                          </div>
+                          <div className="flex items-center gap-2 shrink-0 font-mono text-slate-300">
+                            <span>{t.progressPercent}%</span>
+                            {t.transferSpeedMBs > 0 && <span>• {t.transferSpeedMBs} MB/s</span>}
+                            {t.status === 'completed' && readyUrl && (
+                              <a
+                                href={readyUrl}
+                                download={t.fileName}
+                                className="px-2 py-0.5 rounded bg-emerald-500/20 text-emerald-300 hover:bg-emerald-500/30 font-semibold"
+                              >
+                                Download
+                              </a>
+                            )}
+                          </div>
+                        </div>
+                        <div className="w-full h-1 rounded-full bg-white/10 overflow-hidden">
+                          <div
+                            className="h-full bg-[#FF7A00] transition-all duration-150"
+                            style={{ width: `${t.progressPercent}%` }}
+                          />
+                        </div>
+                      </div>
+                    );
+                  })}
               </div>
             )}
 

@@ -262,7 +262,10 @@ export const HomeView: React.FC = () => {
       });
       return;
     }
-    const uploaded = await initiateFileSend(file, { forceRelay: true });
+    const uploaded = await initiateFileSend(file, {
+      chatId: activeChat.id,
+      forceRelay: activeChat.mode !== 'direct',
+    });
     if (uploaded && activeChat) {
       await sendMessage('file', `${uploaded.fileName} (${formatSize(uploaded.fileSize)})`, {
         fileUrl: uploaded.url,

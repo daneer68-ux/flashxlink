@@ -4,6 +4,7 @@ import { networkService } from '../services/networkService';
 import { useAuth } from './AuthContext';
 import { useApp } from './AppContext';
 import { audioService } from '../services/audioService';
+import { webrtcService } from '../services/webrtcService';
 import { ChatConversation, ChatMode, Message, MessageType } from '../types';
 
 export interface SendMessageOptions {
@@ -49,6 +50,7 @@ interface ChatContextType {
   setDisappearingTimer: (seconds: number) => void;
   isGhostMode: boolean;
   setIsGhostMode: (enabled: boolean) => void;
+  deleteMessageForEveryone: (messageId: string, fileUrl?: string) => Promise<boolean>;
   clearChatHistory: () => Promise<boolean>;
   exportChatHistory: () => void;
 }
@@ -466,8 +468,20 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
       }
     };
 
-    const handleMessageDeleted = (data: { messageId: string; chatId: string }) => {
-      setMessages((prev) => prev.filter((m) => m.id !== data.messageId));
+    const handleMessageDeleted = (data: { messageId?: string; id?: string; chatId?: string; fileUrl?: string; itemType?: string }) => {
+      const targetId = data.messageId || data.id;
+      if (!targetId) return;
+      if (data.itemType && data.itemType !== 'message') return;
+      if (data.fileUrl && data.fileUrl.startsWith('p2p://')) {
+        webrtcService.revokeReceivedBlob(data.fileUrl.slice(6));
+      }
+      setMessages((prev) => {
+        const target = prev.find((m) => m.id === targetId);
+        if (target?.fileUrl && target.fileUrl.startsWith('p2p://')) {
+          webrtcService.revokeReceivedBlob(target.fileUrl.slice(6));
+        }
+        return prev.filter((m) => m.id !== targetId);
+      });
     };
 
     const handlePrivacyUpdate = (data: { chatId: string; disappearingTimer: number; isGhostMode: boolean }) => {
@@ -508,6 +522,7 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
     socket.on('room-updated', handleRoomUpdated);
     socket.on('chat-cleared', handleChatCleared);
     socket.on('message-deleted', handleMessageDeleted);
+    socket.on('item:deleted', handleMessageDeleted);
     socket.on('chat-privacy-update', handlePrivacyUpdate);
     socket.on('network-updated', handleNetworkUpdated);
 
@@ -522,6 +537,7 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
       socket.off('room-updated', handleRoomUpdated);
       socket.off('chat-cleared', handleChatCleared);
       socket.off('message-deleted', handleMessageDeleted);
+      socket.off('item:deleted', handleMessageDeleted);
       socket.off('chat-privacy-update', handlePrivacyUpdate);
       socket.off('network-updated', handleNetworkUpdated);
     };
@@ -643,6 +659,29 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
     } catch (err: any) {
       addToast({ type: 'error', title: 'Regenerate Failed', description: err.message || 'Could not update code' });
       return null;
+    }
+  };
+
+  const deleteMessageForEveryone = async (messageId: string, fileUrl?: string): Promise<boolean> => {
+    if (!activeChat) return false;
+    try {
+      const targetMsg = messages.find((m) => m.id === messageId);
+      const effectiveUrl = fileUrl || targetMsg?.fileUrl;
+      await apiService.post('/messages/delete', {
+        messageId,
+        chatId: activeChat.id,
+        fileUrl: effectiveUrl,
+      });
+      if (effectiveUrl && effectiveUrl.startsWith('p2p://')) {
+        webrtcService.revokeReceivedBlob(effectiveUrl.slice(6));
+      }
+      setMessages((prev) => prev.filter((m) => m.id !== messageId));
+      refreshConversations();
+      addToast({ type: 'info', title: 'Deleted for Everyone', description: 'Removed from all devices & storage.' });
+      return true;
+    } catch (err: any) {
+      addToast({ type: 'error', title: 'Delete Failed', description: err.message || 'Could not delete item.' });
+      return false;
     }
   };
 
@@ -795,6 +834,7 @@ export const ChatProvider: React.FC<{ children: React.ReactNode }> = ({ children
         setDisappearingTimer,
         isGhostMode,
         setIsGhostMode,
+        deleteMessageForEveryone,
         clearChatHistory,
         exportChatHistory,
       }}

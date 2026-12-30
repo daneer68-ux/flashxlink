@@ -9,7 +9,8 @@ import {
   Clipboard, 
   Settings,
   QrCode,
-  Sparkles
+  Sparkles,
+  Printer
 } from 'lucide-react';
 
 export const Sidebar: React.FC<{ onOpenProfile: () => void }> = ({
@@ -22,6 +23,7 @@ export const Sidebar: React.FC<{ onOpenProfile: () => void }> = ({
   const navItems: { id: ActiveTab; label: string; icon: React.ReactNode; badge?: string }[] = [
     { id: 'home', label: 'Command Center', icon: <Zap size={20} /> },
     { id: 'chat', label: 'Realtime Chat', icon: <MessageSquare size={20} />, badge: 'E2EE' },
+    { id: 'shop', label: 'Print Shop', icon: <Printer size={20} />, badge: 'QR' },
     { id: 'transfer', label: 'FlashCode P2P', icon: <Send size={20} /> },
     { id: 'clipboard', label: 'Smart Clipboard', icon: <Clipboard size={20} /> },
     { id: 'settings', label: 'Settings', icon: <Settings size={20} /> },

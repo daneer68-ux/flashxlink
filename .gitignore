@@ -22,6 +22,8 @@ server/dist/
 *.sqlite
 server/dev.db*
 server/uploads/
+uploads/
+*.part
 .tunnel-url
 server/.tunnel-url
 

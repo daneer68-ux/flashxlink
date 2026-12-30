@@ -84,10 +84,15 @@ export interface ActiveTransfer {
   receiverName?: string;
   fileName: string;
   fileSize: number;
+  bytesTransferred?: number;
   progressPercent: number; // 0 to 100
   transferSpeedMBs: number; // e.g. 45.2
   status: 'connecting' | 'transferring' | 'completed' | 'failed' | 'cancelled';
   transferMode: TransferMode;
+  direction?: 'send' | 'receive';
+  fileUrl?: string;
+  blobUrl?: string;
+  chatId?: string;
   startedAt: number;
 }
 
@@ -101,3 +106,84 @@ export interface FlashCodeSession {
   createdAt: number;
   expiresAt: number;
 }
+
+export interface PrintShopProfile {
+  id: string;
+  ownerUserId: string;
+  slug: string;
+  name: string;
+  chatId: string;
+  planCode: 'free' | 'standard';
+  planName: string;
+  dailyFileLimit: number;
+  maxFileMb: number;
+  standardPriceInr: number;
+  customPriceInr: number | null;
+  effectivePriceInr: number;
+  subscriptionStatus: 'active' | 'expired';
+  subscriptionExpiresAt: number | null;
+  todayFileCount: number;
+  createdAt: number;
+}
+
+export interface PrintJobRecord {
+  id: string;
+  shopId: string;
+  customerUserId: string;
+  customerName: string;
+  customerTag: string;
+  fileName: string;
+  fileUrl: string;
+  fileSize: number;
+  copies: number;
+  colorMode: 'bw' | 'color';
+  sides: 'single' | 'double';
+  note?: string;
+  status: 'pending' | 'printing' | 'printed';
+  isGhost?: boolean;
+  createdAt: number;
+  expiresAt: number;
+}
+
+export interface ShopPaymentRecord {
+  id: string;
+  planCode: string;
+  baseAmountInr: number;
+  discountInr: number;
+  amountInr: number;
+  couponCode: string | null;
+  status: 'CREATED' | 'PAID' | 'FAILED';
+  razorpayOrderId: string;
+  razorpayPaymentId: string | null;
+  createdAt: number;
+  paidAt: number | null;
+}
+
+export interface BillingCheckoutOrder {
+  instantActivated?: boolean;
+  paymentId?: string;
+  status: 'CREATED' | 'PAID';
+  razorpayOrderId: string;
+  keyId?: string;
+  gatewayAmountSubunits?: number;
+  baseAmountInr: number;
+  discountInr: number;
+  amountInr: number;
+  couponCode: string | null;
+  currency?: 'INR';
+  testMode?: boolean;
+  isCustomPrice?: boolean;
+  subscriptionExpiresAt?: number;
+}
+
+export interface PublicShopInfo {
+  id: string;
+  slug: string;
+  name: string;
+  planCode: 'free' | 'standard';
+  maxFileMb: number;
+  dailyFileLimit: number;
+  todayFileCount: number;
+  isAcceptingJobs: boolean;
+}
+

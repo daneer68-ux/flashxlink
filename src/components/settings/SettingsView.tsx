@@ -16,10 +16,12 @@ import {
   Check,
   X,
   Loader2,
+  Printer,
+  ShieldCheck,
 } from 'lucide-react';
 
 export const SettingsView: React.FC = () => {
-  const { isDarkMode, toggleDarkMode, soundEnabled, toggleSound, addToast } = useApp();
+  const { isDarkMode, toggleDarkMode, soundEnabled, toggleSound, addToast, setActiveTab } = useApp();
   const { currentUser, checkUsernameAvailability, updateUsername } = useAuth();
 
   const isGuestSession = Boolean(currentUser?.username && /^guest_/i.test(currentUser.username));
@@ -246,6 +248,41 @@ export const SettingsView: React.FC = () => {
             <p className="text-xs text-slate-400">Local cache usage: 12.4 MB of 2.0 GB allocated</p>
           </div>
           <span className="text-xs font-mono text-emerald-400 font-bold">12.4 MB Used</span>
+        </div>
+      </GlassCard>
+
+      {/* Print Shop SaaS & Owner Admin */}
+      <GlassCard className="space-y-4">
+        <h3 className="text-base font-bold text-white pb-2 border-b border-white/10 flex items-center gap-2">
+          <Printer size={18} className="text-[#FF7A00]" />
+          <span>Print Shop SaaS & Owner Console</span>
+        </h3>
+
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div>
+            <h4 className="text-sm font-semibold text-white">Shop Counter & Billing</h4>
+            <p className="text-xs text-slate-400">Manage your Print Shop QR standee or open Owner Admin (/admin)</p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
+              variant="secondary"
+              size="sm"
+              icon={<Printer size={14} />}
+              onClick={() => setActiveTab('shop')}
+            >
+              Print Shop
+            </Button>
+            <Button
+              variant="ghost"
+              size="sm"
+              icon={<ShieldCheck size={14} />}
+              onClick={() => {
+                window.location.assign('/admin');
+              }}
+            >
+              Owner Admin
+            </Button>
+          </div>
         </div>
       </GlassCard>
     </div>

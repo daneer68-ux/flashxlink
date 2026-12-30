@@ -212,22 +212,24 @@ export const ShopDashboardView: React.FC = () => {
       });
     };
 
-    const handleSubscriptionUpdated = (payload: { shopId: string }) => {
+    const handleSubscriptionUpdated = (payload: { shopId: string; amountInr?: number }) => {
       if (payload.shopId !== shop.id) return;
-      loadShopData();
+      loadShopData(searchQuery);
     };
 
     socket.on('shop-job-created', handleJobCreated);
     socket.on('shop-job-updated', handleJobUpdated);
     socket.on('item:deleted', handleItemDeleted);
+    socket.on('subscription:activated', handleSubscriptionUpdated);
     socket.on('subscription-updated', handleSubscriptionUpdated);
     return () => {
       socket.off('shop-job-created', handleJobCreated);
       socket.off('shop-job-updated', handleJobUpdated);
       socket.off('item:deleted', handleItemDeleted);
+      socket.off('subscription:activated', handleSubscriptionUpdated);
       socket.off('subscription-updated', handleSubscriptionUpdated);
     };
-  }, [socket, shop, addToast, loadShopData]);
+  }, [socket, shop, addToast, loadShopData, searchQuery]);
 
   // Group Today's (IST) jobs by customer entry, newest drop always first
   const customerEntries = useMemo<CustomerGroupEntry[]>(() => {
@@ -636,7 +638,10 @@ export const ShopDashboardView: React.FC = () => {
               </span>
               <span>•</span>
               <span>
-                Max size: <strong className="text-white">{shop.maxFileMb} MB</strong>
+                Max size:{' '}
+                <strong className="text-white">
+                  {shop.maxFileMb < 0 ? 'Unlimited (Direct P2P)' : `${shop.maxFileMb} MB`}
+                </strong>
               </span>
               {isStandardActive && shop.subscriptionExpiresAt && (
                 <>
@@ -785,7 +790,14 @@ export const ShopDashboardView: React.FC = () => {
                     className="flex items-center justify-between text-xs rounded-xl bg-black/25 border border-white/5 px-3 py-2"
                   >
                     <div>
-                      <div className="font-semibold text-white">₹{p.amountInr}</div>
+                      <div className="font-semibold text-white">
+                        ₹{p.payableAmountInr ?? p.amountInr}
+                        {p.sourceApp ? (
+                          <span className="ml-1.5 text-[10px] font-normal text-slate-400 uppercase">
+                            ({p.sourceApp})
+                          </span>
+                        ) : null}
+                      </div>
                       <div className="text-[11px] text-slate-400">
                         {formatIstDate(p.paidAt || p.createdAt)}
                       </div>

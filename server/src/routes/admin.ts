@@ -4,6 +4,7 @@ import jwt from 'jsonwebtoken';
 import { prisma, STANDARD_PLAN_PRICE_INR } from '../config/db';
 import { assertWholeInr } from '../services/razorpayAdapter';
 import { resolveEffectiveShopPlan } from './shop';
+import { activateShopPaymentTx, emitSubscriptionActivated } from './billing';
 
 const router = Router();
 const JWT_SECRET = process.env.JWT_SECRET || 'flashlink_x_jwt_secret_key_2026';
@@ -85,6 +86,12 @@ router.get('/overview', requireAdmin, async (_req: Request, res: Response) => {
       prisma.printJob.count(),
     ]);
 
+    const ownerUsers = await prisma.user.findMany({
+      where: { id: { in: shops.map((s) => s.ownerUserId) } },
+      select: { id: true, username: true },
+    });
+    const ownerUsernameById = new Map(ownerUsers.map((u) => [u.id, u.username]));
+
     const standardPriceInr = standardPlan?.priceInr ?? STANDARD_PLAN_PRICE_INR;
     const totalRevenueRows = await prisma.ledgerEntry.aggregate({
       _sum: { amountInr: true },
@@ -102,12 +109,14 @@ router.get('/overview', requireAdmin, async (_req: Request, res: Response) => {
         id: s.id,
         slug: s.slug,
         name: s.name,
+        ownerUsername: ownerUsernameById.get(s.ownerUserId) || 'owner',
         planCode: effectivePlan,
         customPriceInr: s.customPriceInr,
         standardPriceInr,
         effectivePriceInr,
         subscriptionStatus: effectivePlan === 'standard' ? 'active' : 'free',
         subscriptionExpiresAt: s.subscriptionExpiresAt ? s.subscriptionExpiresAt.getTime() : null,
+        totalJobsCount: s._count.jobs,
         totalJobs: s._count.jobs,
         totalPayments: s._count.payments,
         createdAt: s.createdAt.getTime(),
@@ -141,10 +150,13 @@ router.get('/overview', requireAdmin, async (_req: Request, res: Response) => {
         baseAmountInr: p.baseAmountInr,
         discountInr: p.discountInr,
         amountInr: p.amountInr,
+        payableAmountInr: p.payableAmountInr ?? p.amountInr,
         couponCode: p.couponCode,
         status: p.status,
+        sourceApp: p.sourceApp,
         razorpayOrderId: p.razorpayOrderId,
         razorpayPaymentId: p.razorpayPaymentId,
+        expiresAt: p.expiresAt ? p.expiresAt.getTime() : null,
         createdAt: p.createdAt.getTime(),
         paidAt: p.paidAt ? p.paidAt.getTime() : null,
       })),
@@ -156,6 +168,7 @@ router.get('/overview', requireAdmin, async (_req: Request, res: Response) => {
         entryType: l.entryType,
         amountInr: l.amountInr,
         description: l.description,
+        recordedAt: l.createdAt.getTime(),
         createdAt: l.createdAt.getTime(),
       })),
     });
@@ -241,6 +254,58 @@ router.post('/coupons/:id/toggle', requireAdmin, async (req: Request, res: Respo
     res.json({ success: true, coupon: updated });
   } catch (err: any) {
     res.status(500).json({ error: 'Failed to toggle coupon' });
+  }
+});
+
+// POST /api/admin/payments/:paymentId/approve — Strict 1-click fallback ONLY if owner's phone was offline
+router.post('/payments/:paymentId/approve', requireAdmin, async (req: Request, res: Response): Promise<void> => {
+  try {
+    const payment = await prisma.payment.findUnique({
+      where: { id: req.params.paymentId },
+      include: { shop: true },
+    });
+    if (!payment) {
+      res.status(404).json({ error: 'Payment not found' });
+      return;
+    }
+    if (payment.status === 'PAID') {
+      res.json({
+        success: true,
+        alreadyPaid: true,
+        paymentId: payment.id,
+        amountInr: payment.payableAmountInr ?? payment.amountInr,
+      });
+      return;
+    }
+
+    const creditedInr = payment.payableAmountInr ?? payment.amountInr;
+    const activated = await prisma.$transaction(async (tx) =>
+      activateShopPaymentTx(tx, {
+        payment,
+        shop: payment.shop,
+        creditedInr,
+        externalPaymentId: `admin_fallback_${Date.now()}`,
+        sourceApp: 'admin_fallback',
+        ledgerLabel: `${payment.shop.name} — Admin Offline Fallback (₹${creditedInr})`,
+      })
+    );
+
+    emitSubscriptionActivated(req.app.get('io'), {
+      shop: activated.shop,
+      payment: activated.payment,
+      sourceApp: 'admin_fallback',
+    });
+
+    res.json({
+      success: true,
+      paymentId: activated.payment.id,
+      status: 'PAID',
+      amountInr: creditedInr,
+      subscriptionExpiresAt: activated.newExpiresAt,
+    });
+  } catch (err: any) {
+    console.error('[Admin] Fallback approve error:', err);
+    res.status(500).json({ error: err.message || 'Failed to approve pending UPI payment' });
   }
 });
 

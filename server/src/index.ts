@@ -15,7 +15,7 @@ import clipboardRoutes from './routes/clipboard';
 import networkRoutes, { getPrimaryLanIp } from './routes/network';
 import roomRoutes from './routes/rooms';
 import shopRoutes from './routes/shop';
-import billingRoutes, { handleRazorpayWebhook } from './routes/billing';
+import billingRoutes, { handleRazorpayWebhook, handleUpiNotifyWebhook } from './routes/billing';
 import adminRoutes from './routes/admin';
 import { prisma, ensureDatabaseSchema } from './config/db';
 import { getRoomMeta } from './utils/roomMeta';
@@ -58,11 +58,12 @@ app.use(
   cors({
     origin: corsOriginResolver,
     methods: ['GET', 'POST', 'PATCH', 'PUT', 'DELETE', 'OPTIONS'],
-    allowedHeaders: ['Content-Type', 'Authorization', 'X-Razorpay-Signature', 'X-Razorpay-Event-Id'],
+    allowedHeaders: ['Content-Type', 'Authorization', 'X-UPI-Relay-Secret', 'X-Razorpay-Signature', 'X-Razorpay-Event-Id'],
     credentials: true,
   })
 );
-// Raw body parser for Razorpay Webhook BEFORE express.json() so HMAC-SHA256 verifies exact bytes
+// Raw body parsers BEFORE express.json() so HMAC-SHA256 verifies exact webhook bytes
+app.post('/api/webhooks/upi-notify', express.raw({ type: 'application/json' }), handleUpiNotifyWebhook);
 app.post('/api/webhooks/razorpay', express.raw({ type: 'application/json' }), handleRazorpayWebhook);
 app.use(express.json());
 

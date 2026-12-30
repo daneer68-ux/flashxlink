@@ -29,7 +29,6 @@ const storage = multer.diskStorage({
 
 const upload = multer({
   storage,
-  limits: { fileSize: 150 * 1024 * 1024 },
 });
 
 function slugifyShopName(raw: string): string {
@@ -85,7 +84,7 @@ export async function getShopLimitsAndRate(shop: {
     activePlanCode,
     planName: activePlan?.name || (activePlanCode === 'standard' ? 'Standard Print Shop' : 'Free Starter'),
     dailyFileLimit: activePlan?.dailyFileLimit ?? (activePlanCode === 'standard' ? -1 : 20),
-    maxFileMb: activePlan?.maxFileMb ?? (activePlanCode === 'standard' ? 100 : 15),
+    maxFileMb: activePlan?.maxFileMb ?? (activePlanCode === 'standard' ? -1 : 15),
     standardPriceInr: standardBaseInr,
     customPriceInr: shop.customPriceInr,
     effectivePriceInr,
@@ -435,8 +434,10 @@ router.get('/me', authMiddleware, async (req: AuthRequest, res: Response) => {
         baseAmountInr: p.baseAmountInr,
         discountInr: p.discountInr,
         amountInr: p.amountInr,
+        payableAmountInr: p.payableAmountInr ?? p.amountInr,
         couponCode: p.couponCode,
         status: p.status,
+        sourceApp: p.sourceApp,
         razorpayOrderId: p.razorpayOrderId,
         razorpayPaymentId: p.razorpayPaymentId,
         createdAt: p.createdAt.getTime(),
@@ -774,8 +775,7 @@ router.post(
         return;
       }
 
-      const maxBytes = meta.maxFileMb * 1024 * 1024;
-      if (file.size > maxBytes) {
+      if (meta.maxFileMb > 0 && file.size > meta.maxFileMb * 1024 * 1024) {
         removeUploadedFile();
         res.status(413).json({
           error: `File exceeds ${meta.maxFileMb} MB limit on this shop's ${meta.activePlanCode} plan.`,
@@ -860,7 +860,7 @@ router.post('/public/:slug/submit-chunked', authMiddleware, async (req: AuthRequ
       return;
     }
 
-    if (actualSize > meta.maxFileMb * 1024 * 1024) {
+    if (meta.maxFileMb > 0 && actualSize > meta.maxFileMb * 1024 * 1024) {
       await deleteStoredFileIfUnreferenced(uploadedUrl);
       res.status(413).json({
         error: `File exceeds ${meta.maxFileMb} MB limit on this shop's ${meta.activePlanCode} plan.`,

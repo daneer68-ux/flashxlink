@@ -10,6 +10,14 @@ import { ensureUploadsDir, UPLOADS_DIR } from '../utils/fileStorage';
 const router = Router();
 
 ensureUploadsDir();
+const TMP_CHUNKS_ROOT = path.join(UPLOADS_DIR, '.tmp_chunks');
+
+function ensureChunkDir(dirPath: string) {
+  if (!fs.existsSync(dirPath)) {
+    fs.mkdirSync(dirPath, { recursive: true });
+  }
+}
+ensureChunkDir(TMP_CHUNKS_ROOT);
 
 const storage = multer.diskStorage({
   destination: (_req, _file, cb) => {
@@ -33,8 +41,9 @@ interface ChunkUploadSession {
   fileSize: number;
   chunkSize: number;
   totalChunks: number;
+  isRelayTemp: boolean;
   finalFilename: string;
-  tempPath: string;
+  chunkDir: string;
   finalPath: string;
   receivedChunks: Set<number>;
   createdAt: number;
@@ -43,67 +52,72 @@ interface ChunkUploadSession {
 
 const chunkSessions = new Map<string, ChunkUploadSession>();
 
-// Periodically purge abandoned partial uploads so incomplete transfers never leak disk
+function removeChunkSessionFiles(session: ChunkUploadSession) {
+  try {
+    if (fs.existsSync(session.chunkDir)) {
+      fs.rmSync(session.chunkDir, { recursive: true, force: true });
+    }
+  } catch {}
+}
+
+// Periodically purge abandoned partial chunk directories so failed transfers never leak disk
 setInterval(() => {
   const cutoff = Date.now() - 30 * 60 * 1000;
   for (const [id, session] of chunkSessions.entries()) {
     if (session.lastActivityAt < cutoff) {
       chunkSessions.delete(id);
-      try {
-        if (fs.existsSync(session.tempPath)) fs.unlinkSync(session.tempPath);
-      } catch {}
+      removeChunkSessionFiles(session);
     }
   }
 }, 5 * 60 * 1000).unref();
 
-// REST Route: Initialize parallel chunked HTTP streaming upload (zero whole-file RAM allocation)
+/** Streams a chunk file onto an open destination WriteStream without closing destStream. */
+function appendPartToStream(partPath: string, destStream: fs.WriteStream): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const readStream = fs.createReadStream(partPath);
+    readStream.on('error', reject);
+    readStream.on('end', resolve);
+    readStream.pipe(destStream, { end: false });
+  });
+}
+
+// REST Route: Initialize parallel chunked HTTP relay streaming (no arbitrary 100MB/2GB cap, zero RAM buffering)
 router.post('/chunked/init', authMiddleware, async (req: AuthRequest, res: Response): Promise<void> => {
   try {
-    const { fileName, fileSize, mimeType, chunkSize, totalChunks } = req.body as {
+    const { fileName, fileSize, mimeType, chunkSize, totalChunks, isRelayTemp } = req.body as {
       fileName?: string;
       fileSize?: number;
       mimeType?: string;
       chunkSize?: number;
       totalChunks?: number;
+      isRelayTemp?: boolean;
     };
 
-    if (
-      !fileName ||
-      typeof fileSize !== 'number' ||
-      !Number.isFinite(fileSize) ||
-      fileSize < 0 ||
-      fileSize > 2 * 1024 * 1024 * 1024
-    ) {
+    if (!fileName || typeof fileSize !== 'number' || !Number.isFinite(fileSize) || fileSize < 0) {
       res.status(400).json({ error: 'Invalid file metadata for chunked upload.' });
       return;
     }
 
     const validChunkSize =
-      typeof chunkSize === 'number' && chunkSize >= 64 * 1024 && chunkSize <= 8 * 1024 * 1024
+      typeof chunkSize === 'number' && chunkSize >= 64 * 1024 && chunkSize <= 16 * 1024 * 1024
         ? Math.round(chunkSize)
-        : 512 * 1024;
+        : 1024 * 1024;
     const expectedChunks = Math.max(1, Math.ceil(fileSize / validChunkSize));
     const requestedChunks = typeof totalChunks === 'number' ? Math.round(totalChunks) : expectedChunks;
 
-    if (requestedChunks !== expectedChunks || requestedChunks > 20000) {
+    if (requestedChunks !== expectedChunks || requestedChunks > 500000) {
       res.status(400).json({ error: 'Chunk count mismatch.' });
       return;
     }
 
     const uploadId = crypto.randomUUID();
     const safeOriginal = path.basename(fileName).replace(/[^a-zA-Z0-9._-]/g, '_') || 'file.bin';
-    const finalFilename = `${Date.now()}-${Math.round(Math.random() * 1e9)}-${safeOriginal}`;
+    const relayPrefix = isRelayTemp ? 'relay-' : '';
+    const finalFilename = `${relayPrefix}${Date.now()}-${Math.round(Math.random() * 1e9)}-${safeOriginal}`;
     const uploadsRoot = ensureUploadsDir();
     const finalPath = path.join(uploadsRoot, finalFilename);
-    const tempPath = path.join(uploadsRoot, `${finalFilename}.part`);
-
-    // Pre-allocate exact file size so 4 parallel chunk writers stream straight to disjoint offsets on disk
-    const handle = await fs.promises.open(tempPath, 'w');
-    try {
-      await handle.truncate(fileSize);
-    } finally {
-      await handle.close();
-    }
+    const chunkDir = path.join(TMP_CHUNKS_ROOT, uploadId);
+    ensureChunkDir(chunkDir);
 
     const now = Date.now();
     chunkSessions.set(uploadId, {
@@ -115,8 +129,9 @@ router.post('/chunked/init', authMiddleware, async (req: AuthRequest, res: Respo
       fileSize,
       chunkSize: validChunkSize,
       totalChunks: expectedChunks,
+      isRelayTemp: Boolean(isRelayTemp),
       finalFilename,
-      tempPath,
+      chunkDir,
       finalPath,
       receivedChunks: new Set<number>(),
       createdAt: now,
@@ -134,7 +149,7 @@ router.post('/chunked/init', authMiddleware, async (req: AuthRequest, res: Respo
   }
 });
 
-// REST Route: Stream one binary chunk directly to disk at exact byte offset
+// REST Route: Stream binary chunk directly to a temporary disk chunk file (zero RAM hold)
 router.put('/chunked/:uploadId/part/:index', authMiddleware, async (req: AuthRequest, res: Response): Promise<void> => {
   const { uploadId, index } = req.params;
   const session = chunkSessions.get(uploadId);
@@ -151,20 +166,19 @@ router.put('/chunked/:uploadId/part/:index', authMiddleware, async (req: AuthReq
 
   const startOffset = chunkIndex * session.chunkSize;
   const expectedLength = Math.min(session.chunkSize, Math.max(0, session.fileSize - startOffset));
+  const partPath = path.join(session.chunkDir, `part_${chunkIndex}.bin`);
   session.lastActivityAt = Date.now();
 
   let bytesWritten = 0;
   let responded = false;
 
-  const writeStream = fs.createWriteStream(session.tempPath, {
-    flags: 'r+',
-    start: startOffset,
-  });
+  const writeStream = fs.createWriteStream(partPath);
 
   const fail = (status: number, message: string) => {
     if (responded) return;
     responded = true;
     writeStream.destroy();
+    try { if (fs.existsSync(partPath)) fs.unlinkSync(partPath); } catch {}
     if (!res.headersSent) res.status(status).json({ error: message });
   };
 
@@ -177,6 +191,7 @@ router.put('/chunked/:uploadId/part/:index', authMiddleware, async (req: AuthReq
 
   req.on('aborted', () => {
     writeStream.destroy();
+    try { if (fs.existsSync(partPath)) fs.unlinkSync(partPath); } catch {}
   });
 
   writeStream.on('error', (err) => {
@@ -188,6 +203,7 @@ router.put('/chunked/:uploadId/part/:index', authMiddleware, async (req: AuthReq
     if (responded) return;
     responded = true;
     if (bytesWritten !== expectedLength) {
+      try { if (fs.existsSync(partPath)) fs.unlinkSync(partPath); } catch {}
       res.status(400).json({
         error: `Chunk byte mismatch (expected ${expectedLength}, got ${bytesWritten})`,
       });
@@ -206,7 +222,7 @@ router.put('/chunked/:uploadId/part/:index', authMiddleware, async (req: AuthReq
   req.pipe(writeStream);
 });
 
-// REST Route: Finalize chunked stream -> atomic rename & register FileTransfer
+// REST Route: Stream-assemble temp disk chunks cleanly onto disk and unlink temp chunks immediately
 router.post('/chunked/:uploadId/complete', authMiddleware, async (req: AuthRequest, res: Response): Promise<void> => {
   try {
     const { uploadId } = req.params;
@@ -223,8 +239,26 @@ router.post('/chunked/:uploadId/complete', authMiddleware, async (req: AuthReque
       return;
     }
 
-    await fs.promises.rename(session.tempPath, session.finalPath);
-    chunkSessions.delete(uploadId);
+    const destStream = fs.createWriteStream(session.finalPath);
+    try {
+      for (let i = 0; i < session.totalChunks; i++) {
+        const partPath = path.join(session.chunkDir, `part_${i}.bin`);
+        await appendPartToStream(partPath, destStream);
+        await fs.promises.unlink(partPath).catch(() => {});
+      }
+      await new Promise<void>((resolve, reject) => {
+        destStream.on('error', reject);
+        destStream.on('finish', resolve);
+        destStream.end();
+      });
+    } catch (streamErr) {
+      destStream.destroy();
+      try { if (fs.existsSync(session.finalPath)) fs.unlinkSync(session.finalPath); } catch {}
+      throw streamErr;
+    } finally {
+      removeChunkSessionFiles(session);
+      chunkSessions.delete(uploadId);
+    }
 
     const transfer = session.deviceId
       ? await prisma.fileTransfer.create({
@@ -246,6 +280,7 @@ router.post('/chunked/:uploadId/complete', authMiddleware, async (req: AuthReque
       fileName: session.fileName,
       fileSize: session.fileSize,
       mimeType: session.mimeType,
+      isRelayTemp: session.isRelayTemp,
       transfer,
     });
   } catch (err: any) {
@@ -254,20 +289,18 @@ router.post('/chunked/:uploadId/complete', authMiddleware, async (req: AuthReque
   }
 });
 
-// REST Route: Cancel/abort chunked upload and clean partial file from disk
+// REST Route: Abort chunked upload and clean temp chunks immediately
 router.delete('/chunked/:uploadId', authMiddleware, async (req: AuthRequest, res: Response): Promise<void> => {
   const { uploadId } = req.params;
   const session = chunkSessions.get(uploadId);
   if (session && session.userId === req.userId) {
     chunkSessions.delete(uploadId);
-    try {
-      if (fs.existsSync(session.tempPath)) fs.unlinkSync(session.tempPath);
-    } catch {}
+    removeChunkSessionFiles(session);
   }
   res.json({ ok: true });
 });
 
-// REST Route: Single-request file attachment upload (used for small files < 256 KB or direct fallback)
+// REST Route: Single-request small file upload
 router.post('/upload', authMiddleware, upload.single('file'), async (req: AuthRequest, res: Response) => {
   try {
     const file = req.file;
@@ -303,7 +336,7 @@ router.post('/upload', authMiddleware, upload.single('file'), async (req: AuthRe
   }
 });
 
-// REST Route: HTTP Range streaming download or inline preview (no-store prevents deleted file ghosts)
+// REST Route: HTTP Range streaming download (temporary relay files auto-delete right after full download)
 router.get('/download/:filename', (req, res) => {
   const filename = path.basename(req.params.filename);
   const filePath = path.join(UPLOADS_DIR, filename);
@@ -318,7 +351,14 @@ router.get('/download/:filename', (req, res) => {
 
   const stat = fs.statSync(filePath);
   const range = req.headers.range;
-  const cleanName = filename.replace(/^\d+-\d+-/, '');
+  const cleanName = filename.replace(/^(relay-)?\d+-\d+-/, '');
+  const isRelayTemp = filename.startsWith('relay-');
+  const isInline = req.query.inline === '1' || req.query.inline === 'true';
+
+  const cleanupRelayIfCompleted = (sentThroughEnd: boolean) => {
+    if (!isRelayTemp || isInline || !sentThroughEnd) return;
+    fs.promises.unlink(filePath).catch(() => {});
+  };
 
   if (range) {
     const match = /^bytes=(\d*)-(\d*)$/.exec(range);
@@ -335,18 +375,20 @@ router.get('/download/:filename', (req, res) => {
     res.status(206);
     res.setHeader('Content-Range', `bytes ${start}-${end}/${stat.size}`);
     res.setHeader('Content-Length', end - start + 1);
-    if (req.query.inline !== '1' && req.query.inline !== 'true') {
+    if (!isInline) {
       res.setHeader('Content-Disposition', `attachment; filename="${cleanName}"`);
     }
+    res.on('finish', () => cleanupRelayIfCompleted(end >= stat.size - 1));
     fs.createReadStream(filePath, { start, end }).pipe(res);
     return;
   }
 
-  if (req.query.inline === '1' || req.query.inline === 'true') {
-    res.sendFile(filePath);
-  } else {
-    res.download(filePath, cleanName);
+  res.setHeader('Content-Length', stat.size);
+  if (!isInline) {
+    res.setHeader('Content-Disposition', `attachment; filename="${cleanName}"`);
   }
+  res.on('finish', () => cleanupRelayIfCompleted(true));
+  fs.createReadStream(filePath).pipe(res);
 });
 
 export default router;

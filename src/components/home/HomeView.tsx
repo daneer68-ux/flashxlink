@@ -41,6 +41,8 @@ export const HomeView: React.FC = () => {
     redeemFlashCode,
     setQRScanModalOpen,
     initiateFileSend,
+    activeTransfers,
+    attachDiskStream,
   } = useTransfer();
   const {
     conversations,
@@ -663,9 +665,48 @@ export const HomeView: React.FC = () => {
             >
               <input type="file" ref={fileInputRef} onChange={handleFileInputChange} className="hidden" />
               <UploadCloud size={24} className="mx-auto text-[#FF7A00] mb-1" />
-              <p className="text-xs font-semibold text-white">Drag & drop files here, or click to browse</p>
-              <p className="text-[10px] text-slate-400 mt-0.5">Images, PDFs, Documents (Sent directly to active chat)</p>
+              <p className="text-xs font-semibold text-white">Drag & drop unlimited files here, or click to browse</p>
+              <p className="text-[10px] text-slate-400 mt-0.5">Zero-RAM 128 KB Direct P2P • Safe Chunked Relay Fallback</p>
             </div>
+
+            {activeTransfers.some((t) => Date.now() - t.startedAt < 120000) && (
+              <div className="mt-3 space-y-2">
+                {activeTransfers
+                  .filter((t) => Date.now() - t.startedAt < 120000)
+                  .slice(0, 2)
+                  .map((t) => {
+                    const transferredMb = ((t.bytesTransferred ?? 0) / (1024 * 1024)).toFixed(1);
+                    const totalMb = (t.fileSize / (1024 * 1024)).toFixed(1);
+                    return (
+                      <div key={t.id} className="rounded-xl bg-black/35 border border-white/10 p-2.5 text-[11px] space-y-1.5">
+                        <div className="flex items-center justify-between gap-2 flex-wrap">
+                          <span className="text-white font-semibold truncate max-w-[160px]">{t.fileName}</span>
+                          <div className="flex items-center gap-2 font-mono text-slate-300">
+                            <span>{transferredMb}/{totalMb} MB</span>
+                            <span>• {t.progressPercent}%</span>
+                            {t.transferSpeedMBs > 0 && <span>• {t.transferSpeedMBs} MB/s</span>}
+                            {t.status === 'transferring' && t.etaSeconds !== undefined && (
+                              <span className="text-amber-300">• ~{t.etaSeconds}s left</span>
+                            )}
+                            {t.canSaveToDisk && !t.savedToDisk && (
+                              <button
+                                type="button"
+                                onClick={() => attachDiskStream(t.id)}
+                                className="px-2 py-0.5 rounded bg-sky-500/20 text-sky-300 font-semibold"
+                              >
+                                Stream to Disk
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                        <div className="w-full h-1 rounded-full bg-white/10 overflow-hidden">
+                          <div className="h-full bg-[#FF7A00] transition-all" style={{ width: `${t.progressPercent}%` }} />
+                        </div>
+                      </div>
+                    );
+                  })}
+              </div>
+            )}
           </div>
 
           {/* Broadcast / Fast Text Message */}

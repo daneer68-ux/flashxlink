@@ -136,10 +136,14 @@ export async function ensureDatabaseSchema(): Promise<void> {
       "base_amount_inr" INTEGER NOT NULL CHECK ("base_amount_inr" >= 0),
       "discount_inr" INTEGER NOT NULL DEFAULT 0 CHECK ("discount_inr" >= 0),
       "amount_inr" INTEGER NOT NULL CHECK ("amount_inr" >= 0),
+      "payable_amount_inr" INTEGER CHECK ("payable_amount_inr" IS NULL OR "payable_amount_inr" >= 0),
       "coupon_code" TEXT,
-      "status" TEXT NOT NULL DEFAULT 'CREATED',
+      "status" TEXT NOT NULL DEFAULT 'PENDING',
       "razorpay_order_id" TEXT NOT NULL UNIQUE,
       "razorpay_payment_id" TEXT,
+      "source_app" TEXT,
+      "notification_id" TEXT,
+      "expires_at" DATETIME,
       "createdAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
       "paid_at" DATETIME,
       FOREIGN KEY ("shop_id") REFERENCES "Shop"("id") ON DELETE RESTRICT ON UPDATE CASCADE
@@ -185,6 +189,26 @@ export async function ensureDatabaseSchema(): Promise<void> {
     );
   }
 
+  // Idempotent column migrations for existing Payment SQLite databases (UPI Relay support)
+  const paymentCols = await prisma.$queryRawUnsafe<Array<{ name: string }>>(
+    `PRAGMA table_info("Payment")`
+  );
+  const paymentColNames = new Set(paymentCols.map((c) => c.name));
+  if (!paymentColNames.has('payable_amount_inr')) {
+    await prisma.$executeRawUnsafe(
+      `ALTER TABLE "Payment" ADD COLUMN "payable_amount_inr" INTEGER`
+    );
+  }
+  if (!paymentColNames.has('source_app')) {
+    await prisma.$executeRawUnsafe(`ALTER TABLE "Payment" ADD COLUMN "source_app" TEXT`);
+  }
+  if (!paymentColNames.has('notification_id')) {
+    await prisma.$executeRawUnsafe(`ALTER TABLE "Payment" ADD COLUMN "notification_id" TEXT`);
+  }
+  if (!paymentColNames.has('expires_at')) {
+    await prisma.$executeRawUnsafe(`ALTER TABLE "Payment" ADD COLUMN "expires_at" DATETIME`);
+  }
+
   // Seed/ensure canonical Free (₹0) & Standard (₹169) plans
   await prisma.plan.upsert({
     where: { code: 'free' },
@@ -213,7 +237,7 @@ export async function ensureDatabaseSchema(): Promise<void> {
       priceInr: STANDARD_PLAN_PRICE_INR,
       durationDays: 30,
       dailyFileLimit: -1,
-      maxFileMb: 100,
+      maxFileMb: -1,
     },
     create: {
       id: 'plan_standard',
@@ -222,7 +246,7 @@ export async function ensureDatabaseSchema(): Promise<void> {
       priceInr: STANDARD_PLAN_PRICE_INR,
       durationDays: 30,
       dailyFileLimit: -1,
-      maxFileMb: 100,
+      maxFileMb: -1,
     },
   });
 }

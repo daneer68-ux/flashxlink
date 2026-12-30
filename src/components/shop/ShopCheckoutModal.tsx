@@ -1,16 +1,25 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { CheckCircle2, CreditCard, Loader2, ShieldCheck, Sparkles, Tag, Zap } from 'lucide-react';
+import {
+  CheckCircle2,
+  Clock,
+  Copy,
+  Loader2,
+  QrCode,
+  ShieldCheck,
+  Smartphone,
+  Sparkles,
+  Tag,
+  Zap,
+} from 'lucide-react';
 import { Modal } from '../common/Modal';
 import { Button } from '../common/Button';
 import { useApp } from '../../context/AppContext';
+import { useAuth } from '../../context/AuthContext';
 import { apiService } from '../../services/apiService';
+import { qrService } from '../../services/qrService';
+import { clipboardService } from '../../services/clipboardService';
+import { audioService } from '../../services/audioService';
 import { BillingCheckoutOrder, PrintShopProfile } from '../../types';
-
-declare global {
-  interface Window {
-    Razorpay?: new (options: Record<string, any>) => { open: () => void };
-  }
-}
 
 interface ShopCheckoutModalProps {
   isOpen: boolean;
@@ -19,27 +28,6 @@ interface ShopCheckoutModalProps {
   onActivated: () => void;
 }
 
-const loadRazorpayScript = (): Promise<boolean> => {
-  if (typeof window === 'undefined') return Promise.resolve(false);
-  if (window.Razorpay) return Promise.resolve(true);
-
-  return new Promise((resolve) => {
-    const existing = document.querySelector('script[data-razorpay-checkout="true"]');
-    if (existing) {
-      existing.addEventListener('load', () => resolve(Boolean(window.Razorpay)), { once: true });
-      existing.addEventListener('error', () => resolve(false), { once: true });
-      return;
-    }
-    const script = document.createElement('script');
-    script.src = 'https://checkout.razorpay.com/v1/checkout.js';
-    script.async = true;
-    script.dataset.razorpayCheckout = 'true';
-    script.onload = () => resolve(Boolean(window.Razorpay));
-    script.onerror = () => resolve(false);
-    document.body.appendChild(script);
-  });
-};
-
 export const ShopCheckoutModal: React.FC<ShopCheckoutModalProps> = ({
   isOpen,
   onClose,
@@ -47,13 +35,16 @@ export const ShopCheckoutModal: React.FC<ShopCheckoutModalProps> = ({
   onActivated,
 }) => {
   const { addToast } = useApp();
+  const { socket } = useAuth();
   const [couponCode, setCouponCode] = useState('');
   const [creatingOrder, setCreatingOrder] = useState(false);
   const [simulating, setSimulating] = useState(false);
-  const [waitingWebhook, setWaitingWebhook] = useState(false);
   const [order, setOrder] = useState<BillingCheckoutOrder | null>(null);
+  const [upiQrDataUrl, setUpiQrDataUrl] = useState('');
+  const [secondsLeft, setSecondsLeft] = useState(0);
   const [error, setError] = useState<string | null>(null);
   const pollRef = useRef<number | null>(null);
+  const completedRef = useRef(false);
 
   const stopPolling = () => {
     if (pollRef.current !== null) {
@@ -62,52 +53,102 @@ export const ShopCheckoutModal: React.FC<ShopCheckoutModalProps> = ({
     }
   };
 
+  const handleActivationSuccess = (paidAmountInr: number) => {
+    if (completedRef.current) return;
+    completedRef.current = true;
+    stopPolling();
+    audioService.playFlashcodeSuccess();
+    addToast({
+      type: 'success',
+      title: 'Standard Plan Activated ⚡',
+      description: `₹${paidAmountInr} UPI credit confirmed — Standard features unlocked live!`,
+    });
+    onActivated();
+    onClose();
+  };
+
   useEffect(() => {
     if (!isOpen) {
       stopPolling();
       setOrder(null);
+      setUpiQrDataUrl('');
       setError(null);
       setCouponCode('');
       setCreatingOrder(false);
       setSimulating(false);
-      setWaitingWebhook(false);
+      setSecondsLeft(0);
+      completedRef.current = false;
     }
     return () => stopPolling();
   }, [isOpen]);
 
-  const startOrderPolling = (razorpayOrderId: string) => {
-    stopPolling();
-    setWaitingWebhook(true);
-    let attempts = 0;
+  // Live WebSocket instant unlock (<1s when Android phone relays PhonePe/GPay/Paytm alert)
+  useEffect(() => {
+    if (!isOpen || !socket) return;
+    const handleLiveActivation = (payload: { shopId?: string; amountInr?: number }) => {
+      if (payload?.shopId && payload.shopId !== shop.id) return;
+      handleActivationSuccess(payload?.amountInr ?? order?.payableAmountInr ?? shop.effectivePriceInr);
+    };
+    socket.on('subscription:activated', handleLiveActivation);
+    return () => {
+      socket.off('subscription:activated', handleLiveActivation);
+    };
+  }, [isOpen, socket, shop.id, order?.payableAmountInr, shop.effectivePriceInr]);
 
+  // Countdown timer for 15-minute unique amount reservation
+  useEffect(() => {
+    if (!order?.expiresAt || !isOpen) return;
+    const updateTick = () => {
+      const rem = Math.max(0, Math.floor((order.expiresAt! - Date.now()) / 1000));
+      setSecondsLeft(rem);
+    };
+    updateTick();
+    const timer = window.setInterval(updateTick, 1000);
+    return () => window.clearInterval(timer);
+  }, [order?.expiresAt, isOpen]);
+
+  // Generate scannable UPI QR whenever checkout order is created
+  useEffect(() => {
+    if (!order?.upiUrl) {
+      setUpiQrDataUrl('');
+      return;
+    }
+    let active = true;
+    qrService.generateQRCodeDataUrl(order.upiUrl).then((url) => {
+      if (active) setUpiQrDataUrl(url);
+    });
+    return () => {
+      active = false;
+    };
+  }, [order?.upiUrl]);
+
+  const startOrderPolling = (orderRef: string) => {
+    stopPolling();
     pollRef.current = window.setInterval(async () => {
-      attempts += 1;
+      if (completedRef.current) {
+        stopPolling();
+        return;
+      }
       try {
-        const res = await apiService.get<{ status: string; amountInr: number }>(
-          `/billing/orders/${encodeURIComponent(razorpayOrderId)}`
-        );
+        const res = await apiService.get<{
+          status: string;
+          payableAmountInr?: number;
+          amountInr: number;
+        }>(`/billing/orders/${encodeURIComponent(orderRef)}`);
         if (res.status === 'PAID') {
+          handleActivationSuccess(res.payableAmountInr ?? res.amountInr);
+        } else if (res.status === 'EXPIRED') {
           stopPolling();
-          setWaitingWebhook(false);
-          addToast({
-            type: 'success',
-            title: 'Standard Plan Activated',
-            description: `₹${res.amountInr} UPI payment confirmed automatically.`,
-          });
-          onActivated();
-          onClose();
+          setError('This 15-minute UPI reservation expired. Please generate a fresh QR.');
+          setOrder(null);
         }
       } catch {
-        // Keep polling transiently until timeout
-      }
-      if (attempts >= 45) {
-        stopPolling();
-        setWaitingWebhook(false);
+        // Ignore transient network poll failures
       }
     }, 2000);
   };
 
-  const handleStartCheckout = async () => {
+  const handleCreateUpiCheckout = async () => {
     setError(null);
     setCreatingOrder(true);
     try {
@@ -116,51 +157,20 @@ export const ShopCheckoutModal: React.FC<ShopCheckoutModalProps> = ({
       });
 
       if (created.instantActivated || created.status === 'PAID') {
-        addToast({
-          type: 'success',
-          title: 'Standard Plan Activated',
-          description: `Activated for 30 days at ₹${created.amountInr}.`,
-        });
-        onActivated();
-        onClose();
+        handleActivationSuccess(created.payableAmountInr ?? created.amountInr);
         return;
       }
 
       setOrder(created);
-
-      if (!created.testMode && created.keyId && created.gatewayAmountSubunits) {
-        const loaded = await loadRazorpayScript();
-        if (!loaded || !window.Razorpay) {
-          throw new Error('Could not load Razorpay Checkout script.');
-        }
-
-        const rzp = new window.Razorpay({
-          key: created.keyId,
-          amount: created.gatewayAmountSubunits,
-          currency: created.currency || 'INR',
-          name: 'FlashLink X Print Shop',
-          description: `${shop.name} — Standard Plan (30 Days)`,
-          order_id: created.razorpayOrderId,
-          theme: { color: '#FF7A00' },
-          handler: () => {
-            startOrderPolling(created.razorpayOrderId);
-          },
-          modal: {
-            ondismiss: () => {
-              setWaitingWebhook(false);
-            },
-          },
-        });
-        rzp.open();
-      }
+      startOrderPolling(created.orderRef || created.razorpayOrderId);
     } catch (err: any) {
-      setError(err?.message || 'Unable to start Razorpay checkout.');
+      setError(err?.message || 'Unable to generate UPI payment QR.');
     } finally {
       setCreatingOrder(false);
     }
   };
 
-  const handleSimulateWebhook = async () => {
+  const handleSimulateUpiAlert = async () => {
     if (!order) return;
     setError(null);
     setSimulating(true);
@@ -169,30 +179,32 @@ export const ShopCheckoutModal: React.FC<ShopCheckoutModalProps> = ({
         ok: boolean;
         status: string;
         amountInr: number;
-      }>('/billing/test/simulate-webhook', {
-        razorpayOrderId: order.razorpayOrderId,
+      }>('/billing/test/simulate-upi-notify', {
+        orderRef: order.orderRef || order.razorpayOrderId,
+        sourceApp: 'phonepe',
       });
 
       if (res.status === 'PAID') {
-        addToast({
-          type: 'success',
-          title: 'Standard Plan Activated',
-          description: `₹${res.amountInr} verified automatically via Razorpay webhook.`,
-        });
-        onActivated();
-        onClose();
+        handleActivationSuccess(res.amountInr);
       }
     } catch (err: any) {
-      setError(err?.message || 'Simulated webhook verification failed.');
+      setError(err?.message || 'Simulated UPI webhook verification failed.');
     } finally {
       setSimulating(false);
     }
   };
 
+  const payableAmount = order ? order.payableAmountInr ?? order.amountInr : shop.effectivePriceInr;
+  const formatTimer = (sec: number) => {
+    const m = Math.floor(sec / 60);
+    const s = sec % 60;
+    return `${m}:${String(s).padStart(2, '0')}`;
+  };
+
   return (
     <Modal isOpen={isOpen} onClose={onClose} title="Upgrade Print Shop" maxWidth="max-w-md">
-      <div className="space-y-5">
-        {/* Plan Card */}
+      <div className="space-y-4">
+        {/* Clean Plan Summary Card */}
         <div className="rounded-2xl bg-gradient-to-br from-[#FF7A00]/15 via-[#FF7A00]/5 to-transparent border border-[#FF7A00]/30 p-4 space-y-3">
           <div className="flex items-start justify-between gap-3">
             <div>
@@ -203,10 +215,8 @@ export const ShopCheckoutModal: React.FC<ShopCheckoutModalProps> = ({
               <h4 className="text-base font-bold text-white mt-0.5">{shop.name}</h4>
             </div>
             <div className="text-right shrink-0">
-              <div className="text-2xl font-extrabold text-white">
-                ₹{order ? order.amountInr : shop.effectivePriceInr}
-              </div>
-              <div className="text-[11px] text-slate-400">per month</div>
+              <div className="text-2xl font-extrabold text-white">₹{payableAmount}</div>
+              <div className="text-[11px] text-slate-400">zero fee UPI</div>
             </div>
           </div>
 
@@ -223,12 +233,12 @@ export const ShopCheckoutModal: React.FC<ShopCheckoutModalProps> = ({
               <div className="text-slate-400">Files / day</div>
             </div>
             <div className="rounded-xl bg-black/25 px-2.5 py-2 text-center border border-white/5">
-              <div className="font-bold text-white">100 MB</div>
-              <div className="text-slate-400">Max file</div>
+              <div className="font-bold text-white">Unlimited</div>
+              <div className="text-slate-400">(Direct P2P)</div>
             </div>
             <div className="rounded-xl bg-black/25 px-2.5 py-2 text-center border border-white/5">
-              <div className="font-bold text-white">24 hrs</div>
-              <div className="text-slate-400">Queue history</div>
+              <div className="font-bold text-white">Instant</div>
+              <div className="text-slate-400">Auto-unlock</div>
             </div>
           </div>
         </div>
@@ -258,94 +268,112 @@ export const ShopCheckoutModal: React.FC<ShopCheckoutModalProps> = ({
             <Button
               variant="primary"
               className="w-full"
-              onClick={handleStartCheckout}
+              onClick={handleCreateUpiCheckout}
               disabled={creatingOrder}
-              icon={creatingOrder ? <Loader2 size={16} className="animate-spin" /> : <CreditCard size={16} />}
+              icon={creatingOrder ? <Loader2 size={16} className="animate-spin" /> : <QrCode size={16} />}
             >
-              {creatingOrder ? 'Creating Order...' : `Pay ₹${shop.effectivePriceInr} via Razorpay UPI`}
+              {creatingOrder ? 'Reserving UPI Amount...' : `Pay ₹${shop.effectivePriceInr} via UPI QR`}
             </Button>
           </>
         )}
 
-        {order && order.testMode && (
-          <div className="rounded-2xl bg-black/35 border border-white/10 p-4 space-y-3.5">
+        {order && (
+          <div className="rounded-2xl bg-black/35 border border-white/10 p-4 space-y-3.5 text-center">
             <div className="flex items-center justify-between text-xs">
-              <span className="text-slate-400 font-medium">Razorpay Test Checkout</span>
-              <span className="px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-300 border border-amber-500/25 font-mono text-[10px]">
-                TEST MODE
+              <span className="font-mono text-slate-400">Ref: {order.orderRef || order.razorpayOrderId}</span>
+              <span className="inline-flex items-center gap-1 text-amber-300 font-mono font-semibold">
+                <Clock size={12} />
+                {formatTimer(secondsLeft)}
               </span>
             </div>
 
-            <div className="space-y-1.5 text-xs">
-              <div className="flex justify-between text-slate-300">
-                <span>Order ID</span>
-                <span className="font-mono text-white">{order.razorpayOrderId}</span>
-              </div>
-              {order.discountInr > 0 && (
-                <div className="flex justify-between text-emerald-300">
-                  <span>Coupon ({order.couponCode})</span>
-                  <span>-₹{order.discountInr}</span>
-                </div>
-              )}
-              <div className="flex justify-between text-white font-semibold pt-1 border-t border-white/10">
-                <span>Payable Amount</span>
-                <span>₹{order.amountInr}</span>
-              </div>
-            </div>
-
-            {error && (
-              <div className="rounded-xl bg-rose-500/15 border border-rose-500/30 px-3 py-2 text-xs text-rose-300">
-                {error}
+            {order.payableAmountInr !== undefined && order.payableAmountInr !== order.amountInr && (
+              <div className="rounded-xl bg-amber-500/15 border border-amber-500/30 px-3 py-2 text-xs text-amber-200">
+                Pay exact <strong>₹{order.payableAmountInr}</strong> (reserved unique amount for instant match)
               </div>
             )}
 
-            <div className="flex flex-col gap-2">
-              <Button
-                variant="primary"
-                className="w-full"
-                onClick={handleSimulateWebhook}
-                disabled={simulating}
-                icon={simulating ? <Loader2 size={16} className="animate-spin" /> : <Zap size={16} />}
-              >
-                {simulating ? 'Verifying Webhook...' : 'Simulate Successful UPI Webhook'}
-              </Button>
-              <button
-                type="button"
-                onClick={() => setOrder(null)}
-                className="text-xs text-slate-400 hover:text-white py-1 transition-colors"
-              >
-                Change coupon / cancel
-              </button>
-            </div>
-          </div>
-        )}
-
-        {order && !order.testMode && (
-          <div className="rounded-2xl bg-black/35 border border-white/10 p-4 space-y-3 text-center">
-            <div className="flex items-center justify-center gap-2 text-sm font-semibold text-white">
-              {waitingWebhook ? (
-                <>
-                  <Loader2 size={16} className="animate-spin text-[#FF7A00]" />
-                  Waiting for automatic UPI confirmation...
-                </>
+            <div className="mx-auto w-44 h-44 rounded-2xl bg-[#0A0B0E] border border-white/10 p-2.5 flex items-center justify-center">
+              {upiQrDataUrl ? (
+                <img
+                  src={upiQrDataUrl}
+                  alt={`UPI QR ₹${payableAmount}`}
+                  className="w-full h-full object-contain rounded-xl"
+                />
               ) : (
-                <>Order created: {order.razorpayOrderId}</>
+                <Loader2 size={24} className="animate-spin text-[#FF7A00]" />
               )}
             </div>
-            <p className="text-xs text-slate-400">
-              Your Standard plan activates automatically the moment Razorpay confirms UPI payment.
-            </p>
+
+            <div className="text-xs text-slate-300">
+              Scan with <strong>PhonePe / Google Pay / Paytm</strong>
+              {order.ownerUpiId && (
+                <button
+                  type="button"
+                  onClick={async () => {
+                    await clipboardService.copyToClipboard(order.ownerUpiId!);
+                    addToast({ type: 'success', title: 'UPI ID Copied', description: order.ownerUpiId });
+                  }}
+                  className="mx-auto mt-1 flex items-center gap-1 text-[11px] font-mono text-slate-400 hover:text-white"
+                >
+                  <span>{order.ownerUpiId}</span>
+                  <Copy size={11} />
+                </button>
+              )}
+            </div>
+
+            {order.upiUrl && (
+              <a
+                href={order.upiUrl}
+                className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-2xl bg-[#FF7A00] hover:bg-orange-600 text-white text-sm font-semibold shadow-flash-glow transition-all"
+              >
+                <Smartphone size={16} />
+                Pay ₹{payableAmount} in UPI App
+              </a>
+            )}
+
+            <div className="flex items-center justify-center gap-2 text-xs text-emerald-300 pt-0.5">
+              <Loader2 size={13} className="animate-spin" />
+              Listening for UPI payment confirmation...
+            </div>
+
             {error && (
               <div className="rounded-xl bg-rose-500/15 border border-rose-500/30 px-3 py-2 text-xs text-rose-300">
                 {error}
               </div>
             )}
+
+            {order.testMode && (
+              <div className="pt-2 border-t border-white/10 space-y-1.5">
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  className="w-full"
+                  onClick={handleSimulateUpiAlert}
+                  disabled={simulating}
+                  icon={simulating ? <Loader2 size={14} className="animate-spin" /> : <Zap size={14} />}
+                >
+                  {simulating ? 'Verifying Alert...' : `Simulate PhonePe ₹${payableAmount} Alert`}
+                </Button>
+              </div>
+            )}
+
+            <button
+              type="button"
+              onClick={() => {
+                stopPolling();
+                setOrder(null);
+              }}
+              className="text-xs text-slate-400 hover:text-white py-0.5 transition-colors"
+            >
+              Change coupon / cancel
+            </button>
           </div>
         )}
 
         <div className="flex items-center justify-center gap-1.5 text-[11px] text-slate-400">
           <ShieldCheck size={13} className="text-emerald-400" />
-          100% automatic webhook activation — no manual approval needed
+          Zero-fee UPI relay • Activates automatically in under 1 second
         </div>
       </div>
     </Modal>

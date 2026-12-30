@@ -141,11 +141,15 @@ model Payment {
   planCode          String       @map("plan_code")
   baseAmountInr     Int          @map("base_amount_inr")
   discountInr       Int          @default(0) @map("discount_inr")
-  amountInr         Int          @map("amount_inr") // Whole INR rupees (>= 0)
+  amountInr         Int          @map("amount_inr") // Shop's discounted INR price
+  payableAmountInr  Int?         @map("payable_amount_inr") // Unique reserved payable INR (e.g. 169, 170)
   couponCode        String?      @map("coupon_code")
-  status            String       @default("CREATED") // CREATED | PAID | FAILED
-  razorpayOrderId   String       @unique @map("razorpay_order_id")
+  status            String       @default("PENDING") // PENDING | PAID | FAILED | EXPIRED
+  razorpayOrderId   String       @unique @map("razorpay_order_id") // Order reference (e.g. FLX...)
   razorpayPaymentId String?      @map("razorpay_payment_id")
+  sourceApp         String?      @map("source_app") // phonepe | gpay | paytm | admin_fallback
+  notificationId    String?      @map("notification_id")
+  expiresAt         DateTime?    @map("expires_at")
   createdAt         DateTime     @default(now())
   paidAt            DateTime?    @map("paid_at")
   ledgerEntry       LedgerEntry?

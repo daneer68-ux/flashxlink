@@ -96,7 +96,7 @@ export const ChatContainer: React.FC = () => {
 
   const { currentUser } = useAuth();
   const { setActiveTab, addToast } = useApp();
-  const { activeTransfers, initiateFileSend, setQRScanModalOpen } = useTransfer();
+  const { activeTransfers, initiateFileSend, setQRScanModalOpen, attachDiskStream } = useTransfer();
 
   const [inputContent, setInputContent] = useState<string>('');
   const [isSending, setIsSending] = useState<boolean>(false);
@@ -1080,19 +1080,39 @@ export const ChatContainer: React.FC = () => {
                       (t.fileUrl && !t.fileUrl.startsWith('p2p://')
                         ? apiService.resolveFileUrl(t.fileUrl)
                         : '');
+                    const transferredMb = ((t.bytesTransferred ?? 0) / (1024 * 1024)).toFixed(1);
+                    const totalMb = (t.fileSize / (1024 * 1024)).toFixed(1);
                     return (
                       <div key={t.id} className="text-[11px] space-y-1">
-                        <div className="flex items-center justify-between gap-2">
+                        <div className="flex items-center justify-between gap-2 flex-wrap">
                           <div className="flex items-center gap-2 min-w-0">
                             <span className="px-1.5 py-0.5 rounded bg-[#FF7A00]/20 text-[#FF7A00] font-mono text-[9px] font-bold shrink-0">
-                              {t.transferMode === 'p2p' ? 'P2P Stream' : '4x Chunked'}
+                              {t.transferMode === 'p2p' ? 'Direct P2P 128KB' : 'Chunked Relay'}
                             </span>
-                            <span className="text-white font-medium truncate">{t.fileName}</span>
+                            <span className="text-white font-medium truncate max-w-[160px] sm:max-w-xs">{t.fileName}</span>
                           </div>
                           <div className="flex items-center gap-2 shrink-0 font-mono text-slate-300">
-                            <span>{t.progressPercent}%</span>
+                            <span>{transferredMb} MB / {totalMb} MB</span>
+                            <span>({t.progressPercent}%)</span>
                             {t.transferSpeedMBs > 0 && <span>• {t.transferSpeedMBs} MB/s</span>}
-                            {t.status === 'completed' && readyUrl && (
+                            {t.status === 'transferring' && t.etaSeconds !== undefined && (
+                              <span className="text-amber-300">• ~{t.etaSeconds}s left</span>
+                            )}
+                            {t.canSaveToDisk && !t.savedToDisk && (
+                              <button
+                                type="button"
+                                onClick={() => attachDiskStream(t.id)}
+                                className="px-2 py-0.5 rounded bg-sky-500/20 text-sky-300 hover:bg-sky-500/30 font-semibold"
+                              >
+                                Stream to Disk
+                              </button>
+                            )}
+                            {t.savedToDisk && (
+                              <span className="px-2 py-0.5 rounded bg-emerald-500/20 text-emerald-300 font-semibold">
+                                Saved to Disk ✓
+                              </span>
+                            )}
+                            {t.status === 'completed' && !t.savedToDisk && readyUrl && (
                               <a
                                 href={readyUrl}
                                 download={t.fileName}

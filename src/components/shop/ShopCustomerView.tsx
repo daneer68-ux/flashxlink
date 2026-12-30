@@ -62,7 +62,13 @@ export const ShopCustomerView: React.FC<ShopCustomerViewProps> = ({ slug }) => {
   const [note, setNote] = useState('');
   const [isGhost, setIsGhost] = useState(false);
   const [submitting, setSubmitting] = useState(false);
-  const [uploadProgress, setUploadProgress] = useState<{ percent: number; speedMBs: number } | null>(null);
+  const [uploadProgress, setUploadProgress] = useState<{
+    percent: number;
+    speedMBs: number;
+    bytesTransferred: number;
+    totalBytes: number;
+    etaSeconds?: number;
+  } | null>(null);
 
   const attemptedGuestRef = useRef(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -156,8 +162,7 @@ export const ShopCustomerView: React.FC<ShopCustomerViewProps> = ({ slug }) => {
       return;
     }
 
-    const maxBytes = shopInfo.maxFileMb * 1024 * 1024;
-    if (selectedFile.size > maxBytes) {
+    if (shopInfo.maxFileMb > 0 && selectedFile.size > shopInfo.maxFileMb * 1024 * 1024) {
       addToast({
         type: 'error',
         title: 'File Too Large',
@@ -167,11 +172,17 @@ export const ShopCustomerView: React.FC<ShopCustomerViewProps> = ({ slug }) => {
     }
 
     setSubmitting(true);
-    setUploadProgress({ percent: 0, speedMBs: 0 });
+    setUploadProgress({ percent: 0, speedMBs: 0, bytesTransferred: 0, totalBytes: selectedFile.size, etaSeconds: undefined });
     try {
       // Uses parallel 4-worker HTTP chunked streaming for fast low-RAM transfers
       const uploaded = await apiService.uploadFileChunked(selectedFile, (p) => {
-        setUploadProgress({ percent: p.percent, speedMBs: p.speedMBs });
+        setUploadProgress({
+          percent: p.percent,
+          speedMBs: p.speedMBs,
+          bytesTransferred: p.bytesTransferred,
+          totalBytes: selectedFile.size,
+          etaSeconds: p.etaSeconds,
+        });
       });
 
       const res = await apiService.post<{ success: boolean; job: PrintJobRecord }>(
@@ -378,7 +389,9 @@ export const ShopCustomerView: React.FC<ShopCustomerViewProps> = ({ slug }) => {
                   <div className="text-sm font-semibold text-white">
                     Tap to choose PDF, Photo or Document
                   </div>
-                  <div className="text-xs text-slate-400">Max {shopInfo.maxFileMb} MB • 4x Fast Stream</div>
+                  <div className="text-xs text-slate-400">
+                    {shopInfo.maxFileMb < 0 ? 'Unlimited (Direct P2P / Chunked Stream)' : `Max ${shopInfo.maxFileMb} MB • 4x Fast Stream`}
+                  </div>
                 </div>
               )}
             </label>
@@ -477,10 +490,14 @@ export const ShopCustomerView: React.FC<ShopCustomerViewProps> = ({ slug }) => {
           {uploadProgress && (
             <div className="rounded-xl bg-black/35 border border-white/10 p-3 space-y-1.5">
               <div className="flex items-center justify-between text-[11px] font-mono text-slate-300">
-                <span>Streaming chunks...</span>
+                <span>
+                  {(uploadProgress.bytesTransferred / (1024 * 1024)).toFixed(1)} MB /{' '}
+                  {(uploadProgress.totalBytes / (1024 * 1024)).toFixed(1)} MB
+                </span>
                 <span>
                   {uploadProgress.percent}%
                   {uploadProgress.speedMBs > 0 ? ` • ${uploadProgress.speedMBs} MB/s` : ''}
+                  {uploadProgress.etaSeconds !== undefined ? ` • ~${uploadProgress.etaSeconds}s left` : ''}
                 </span>
               </div>
               <div className="w-full h-1.5 rounded-full bg-white/10 overflow-hidden">

@@ -1,6 +1,6 @@
 import React, { createContext, useContext, useState, useEffect, useRef } from 'react';
 import { apiService } from '../services/apiService';
-import { webrtcService } from '../services/webrtcService';
+import { webrtcService, supportsDirectDiskStream } from '../services/webrtcService';
 import { audioService } from '../services/audioService';
 import { useAuth } from './AuthContext';
 import { useApp } from './AppContext';
@@ -28,12 +28,19 @@ interface TransferContextType {
     file: File,
     options?: {
       forceRelay?: boolean;
+      preserveOnServer?: boolean;
       chatId?: string;
-      onProgress?: (progress: { percent: number; speedMBs: number; bytesTransferred: number }) => void;
+      onProgress?: (progress: {
+        percent: number;
+        speedMBs: number;
+        bytesTransferred: number;
+        etaSeconds?: number;
+      }) => void;
     }
   ) => Promise<UploadedFileResult | null>;
   cancelTransfer: (id: string) => void;
   removeTransfer: (idOrUrl: string) => void;
+  attachDiskStream: (transferId: string) => Promise<boolean>;
 }
 
 const TransferContext = createContext<TransferContextType | undefined>(undefined);
@@ -65,7 +72,24 @@ export const TransferProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     );
   };
 
-  // Setup WebRTC connection signaling relay + chunked receive callbacks via Socket.IO
+  const attachDiskStream = async (transferId: string): Promise<boolean> => {
+    const ok = await webrtcService.attachSaveFilePicker(transferId);
+    if (ok) {
+      setActiveTransfers((prev) =>
+        prev.map((t) =>
+          t.id === transferId ? { ...t, savedToDisk: true, canSaveToDisk: false } : t
+        )
+      );
+      addToast({
+        type: 'success',
+        title: 'Streaming Straight to Disk 💾',
+        description: 'File chunks are saving directly to your selected file with zero RAM overhead.',
+      });
+    }
+    return ok;
+  };
+
+  // Setup WebRTC connection signaling relay + 128 KB chunked receive callbacks via Socket.IO
   useEffect(() => {
     if (!socket || !currentUser) return;
 
@@ -99,10 +123,13 @@ export const TransferProvider: React.FC<{ children: React.ReactNode }> = ({ chil
             bytesTransferred: receivedFile.fileSize,
             progressPercent: 100,
             transferSpeedMBs: 0,
+            etaSeconds: 0,
             status: 'completed',
             transferMode: 'p2p',
             direction: 'receive',
             blobUrl: receivedFile.blobUrl,
+            savedToDisk: Boolean(receivedFile.savedToDisk),
+            canSaveToDisk: !receivedFile.savedToDisk && supportsDirectDiskStream(),
             fileUrl: `p2p://${receivedFile.transferId}`,
             chatId: receivedFile.chatId,
             startedAt: Date.now(),
@@ -114,8 +141,8 @@ export const TransferProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         audioService.playReceive();
         addToast({
           type: 'success',
-          title: 'P2P File Ready ⚡',
-          description: `${receivedFile.fileName} received via direct stream.`,
+          title: receivedFile.savedToDisk ? 'Saved Straight to Disk ⚡' : 'P2P File Ready ⚡',
+          description: `${receivedFile.fileName} streamed cleanly.`,
         });
       },
       (progress) => {
@@ -130,6 +157,9 @@ export const TransferProvider: React.FC<{ children: React.ReactNode }> = ({ chil
                     bytesTransferred: progress.bytesTransferred,
                     progressPercent: progress.progressPercent,
                     transferSpeedMBs: progress.speedMBs,
+                    etaSeconds: progress.etaSeconds,
+                    savedToDisk: progress.savedToDisk,
+                    canSaveToDisk: progress.canSaveToDisk,
                   }
                 : t
             );
@@ -144,9 +174,12 @@ export const TransferProvider: React.FC<{ children: React.ReactNode }> = ({ chil
               bytesTransferred: progress.bytesTransferred,
               progressPercent: progress.progressPercent,
               transferSpeedMBs: progress.speedMBs,
+              etaSeconds: progress.etaSeconds,
               status: 'transferring',
               transferMode: 'p2p',
               direction: 'receive',
+              savedToDisk: progress.savedToDisk,
+              canSaveToDisk: progress.canSaveToDisk ?? supportsDirectDiskStream(),
               startedAt: Date.now(),
             },
             ...prev,
@@ -229,8 +262,14 @@ export const TransferProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     file: File,
     options?: {
       forceRelay?: boolean;
+      preserveOnServer?: boolean;
       chatId?: string;
-      onProgress?: (progress: { percent: number; speedMBs: number; bytesTransferred: number }) => void;
+      onProgress?: (progress: {
+        percent: number;
+        speedMBs: number;
+        bytesTransferred: number;
+        etaSeconds?: number;
+      }) => void;
     }
   ): Promise<UploadedFileResult | null> => {
     if (!currentUser) return null;
@@ -247,6 +286,7 @@ export const TransferProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       bytesTransferred: 0,
       progressPercent: 0,
       transferSpeedMBs: 0,
+      etaSeconds: undefined,
       status: 'transferring',
       transferMode: canTryP2P ? 'p2p' : 'flashcode',
       direction: 'send',
@@ -269,6 +309,7 @@ export const TransferProvider: React.FC<{ children: React.ReactNode }> = ({ chil
                       bytesTransferred: progress.bytesTransferred,
                       progressPercent: progress.progressPercent,
                       transferSpeedMBs: progress.speedMBs,
+                      etaSeconds: progress.etaSeconds,
                       status: progress.progressPercent >= 100 ? 'completed' : 'transferring',
                     }
                   : t
@@ -278,16 +319,17 @@ export const TransferProvider: React.FC<{ children: React.ReactNode }> = ({ chil
               percent: progress.progressPercent,
               speedMBs: progress.speedMBs,
               bytesTransferred: progress.bytesTransferred,
+              etaSeconds: progress.etaSeconds,
             });
           },
           { transferId, chatId: options?.chatId }
         );
         const localPreviewUrl = URL.createObjectURL(file);
         setActiveTransfers((prev) =>
-          prev.map((t) => (t.id === transferId ? { ...t, blobUrl: localPreviewUrl, status: 'completed' } : t))
+          prev.map((t) => (t.id === transferId ? { ...t, blobUrl: localPreviewUrl, etaSeconds: 0, status: 'completed' } : t))
         );
         audioService.playFlashcodeSuccess();
-        addToast({ type: 'success', title: 'Transfer Complete ⚡', description: `${file.name} streamed via Direct P2P!` });
+        addToast({ type: 'success', title: 'Direct P2P Complete ⚡', description: `${file.name} streamed with 0 MB server RAM.` });
         return {
           url: `p2p://${transferId}`,
           fileName: file.name,
@@ -296,7 +338,7 @@ export const TransferProvider: React.FC<{ children: React.ReactNode }> = ({ chil
           transferId,
         };
       } catch (p2pErr) {
-        console.warn('[Transfer] WebRTC P2P interrupted, falling back to 4x parallel HTTP chunked stream:', p2pErr);
+        console.warn('[Transfer] WebRTC P2P interrupted, falling back to safe chunked HTTP relay:', p2pErr);
         setActiveTransfers((prev) =>
           prev.map((t) =>
             t.id === transferId ? { ...t, transferMode: 'flashcode', progressPercent: 0 } : t
@@ -306,28 +348,32 @@ export const TransferProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     }
 
     try {
-      const uploadRes = await apiService.uploadFileChunked(file, (p) => {
-        setActiveTransfers((prev) =>
-          prev.map((t) =>
-            t.id === transferId
-              ? {
-                  ...t,
-                  bytesTransferred: p.bytesTransferred,
-                  progressPercent: p.percent,
-                  transferSpeedMBs: p.speedMBs,
-                  status: p.percent >= 100 ? 'completed' : 'transferring',
-                  fileUrl: t.fileUrl,
-                }
-              : t
-          )
-        );
-        options?.onProgress?.(p);
-      });
+      const uploadRes = await apiService.uploadFileChunked(
+        file,
+        (p) => {
+          setActiveTransfers((prev) =>
+            prev.map((t) =>
+              t.id === transferId
+                ? {
+                    ...t,
+                    bytesTransferred: p.bytesTransferred,
+                    progressPercent: p.percent,
+                    transferSpeedMBs: p.speedMBs,
+                    etaSeconds: p.etaSeconds,
+                    status: p.percent >= 100 ? 'completed' : 'transferring',
+                  }
+                : t
+            )
+          );
+          options?.onProgress?.(p);
+        },
+        { isRelayTemp: !options?.preserveOnServer }
+      );
 
       setActiveTransfers((prev) =>
         prev.map((t) =>
           t.id === transferId
-            ? { ...t, fileUrl: uploadRes.url, progressPercent: 100, status: 'completed' }
+            ? { ...t, fileUrl: uploadRes.url, progressPercent: 100, etaSeconds: 0, status: 'completed' }
             : t
         )
       );
@@ -343,7 +389,7 @@ export const TransferProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         transferId,
       };
     } catch (err: any) {
-      console.warn('[Transfer] Chunked upload failed:', err);
+      console.warn('[Transfer] Chunked relay failed:', err);
       setActiveTransfers((prev) => prev.map((t) => (t.id === transferId ? { ...t, status: 'failed' } : t)));
       addToast({ type: 'error', title: 'Transfer Failed', description: err.message || 'Could not send file' });
       return null;
@@ -369,6 +415,7 @@ export const TransferProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         initiateFileSend,
         cancelTransfer,
         removeTransfer,
+        attachDiskStream,
       }}
     >
       {children}

@@ -278,15 +278,23 @@ class ApiService {
    */
   public async uploadFileChunked(
     file: File,
-    onProgress?: (progress: { percent: number; speedMBs: number; bytesTransferred: number }) => void
+    onProgress?: (progress: {
+      percent: number;
+      speedMBs: number;
+      bytesTransferred: number;
+      etaSeconds?: number;
+    }) => void,
+    options?: { isRelayTemp?: boolean }
   ): Promise<{ url: string; fileName: string; fileSize: number; mimeType: string; transfer: any }> {
     if (file.size < 256 * 1024) {
       const startTime = Date.now();
       const res = await this.uploadFile(file, (percent) => {
         const bytesTransferred = Math.round(file.size * (percent / 100));
         const elapsed = Math.max(0.001, (Date.now() - startTime) / 1000);
-        const speedMBs = parseFloat((bytesTransferred / (1024 * 1024) / elapsed).toFixed(1));
-        onProgress?.({ percent, speedMBs, bytesTransferred });
+        const bytesPerSec = bytesTransferred / elapsed;
+        const speedMBs = parseFloat((bytesPerSec / (1024 * 1024)).toFixed(1));
+        const etaSeconds = bytesPerSec > 0 ? Math.max(0, Math.ceil((file.size - bytesTransferred) / bytesPerSec)) : undefined;
+        onProgress?.({ percent, speedMBs, bytesTransferred, etaSeconds });
       });
       return {
         url: res.url,
@@ -307,6 +315,7 @@ class ApiService {
         mimeType: file.type || 'application/octet-stream',
         chunkSize,
         totalChunks,
+        isRelayTemp: Boolean(options?.isRelayTemp),
       }
     );
 
@@ -344,9 +353,11 @@ class ApiService {
 
       completedBytes += end - start;
       const elapsed = Math.max(0.001, (Date.now() - startTime) / 1000);
-      const speedMBs = parseFloat((completedBytes / (1024 * 1024) / elapsed).toFixed(1));
+      const bytesPerSec = completedBytes / elapsed;
+      const speedMBs = parseFloat((bytesPerSec / (1024 * 1024)).toFixed(1));
+      const etaSeconds = bytesPerSec > 0 ? Math.max(0, Math.ceil((file.size - completedBytes) / bytesPerSec)) : undefined;
       const percent = Math.min(99, Math.round((completedBytes / file.size) * 100));
-      onProgress?.({ percent, speedMBs, bytesTransferred: completedBytes });
+      onProgress?.({ percent, speedMBs, bytesTransferred: completedBytes, etaSeconds });
     };
 
     try {
@@ -373,6 +384,7 @@ class ApiService {
         percent: 100,
         speedMBs: parseFloat((file.size / (1024 * 1024) / totalElapsed).toFixed(1)),
         bytesTransferred: file.size,
+        etaSeconds: 0,
       });
 
       return finalized;

@@ -1,7 +1,6 @@
-const MIN_CHUNK_SIZE = 64 * 1024; // 64 KB
-const MAX_CHUNK_SIZE = 256 * 1024; // 256 KB
+const CHUNK_SIZE = 128 * 1024; // 128 KB binary chunks for zero-RAM WebRTC streaming
 const BUFFER_LOW_THRESHOLD = 512 * 1024; // 512 KB
-const BUFFER_HIGH_WATER = 2 * 1024 * 1024; // 2 MB backpressure ceiling
+const BUFFER_HIGH_WATER = 1024 * 1024; // 1 MB strict backpressure ceiling
 
 export interface WebRTCTransferProgress {
   transferId?: string;
@@ -9,6 +8,9 @@ export interface WebRTCTransferProgress {
   totalBytes: number;
   progressPercent: number;
   speedMBs: number;
+  etaSeconds?: number;
+  savedToDisk?: boolean;
+  canSaveToDisk?: boolean;
 }
 
 export interface WebRTCReceivedFile {
@@ -17,6 +19,7 @@ export interface WebRTCReceivedFile {
   fileSize: number;
   mimeType: string;
   blobUrl: string;
+  savedToDisk?: boolean;
   chatId?: string;
 }
 
@@ -29,8 +32,18 @@ interface IncomingTransferBuffer {
   mimeType: string;
   chatId?: string;
   chunks: BlobPart[];
+  writable: any | null;
+  writeChain: Promise<void>;
+  savedToDisk: boolean;
   receivedBytes: number;
   startedAt: number;
+}
+
+export function supportsDirectDiskStream(): boolean {
+  return (
+    typeof window !== 'undefined' &&
+    typeof (window as unknown as { showSaveFilePicker?: unknown }).showSaveFilePicker === 'function'
+  );
 }
 
 export class WebRTCService {
@@ -43,7 +56,8 @@ export class WebRTCService {
   private connectionState: P2PConnectionState = 'idle';
 
   private incomingQueue: IncomingTransferBuffer[] = [];
-  private receivedBlobUrls = new Map<string, string>();
+  private receivedBlobs = new Map<string, { blob: Blob; url: string; fileName: string }>();
+  private preArmedDirHandle: any | null = null;
 
   private getIceServers(): RTCIceServer[] {
     const defaultServers: RTCIceServer[] = [
@@ -96,16 +110,97 @@ export class WebRTCService {
   }
 
   public getReceivedBlobUrl(transferId: string): string | undefined {
-    return this.receivedBlobUrls.get(transferId);
+    return this.receivedBlobs.get(transferId)?.url;
   }
 
   public revokeReceivedBlob(transferId: string) {
-    const url = this.receivedBlobUrls.get(transferId);
-    if (url) {
-      try { URL.revokeObjectURL(url); } catch {}
-      this.receivedBlobUrls.delete(transferId);
+    const entry = this.receivedBlobs.get(transferId);
+    if (entry) {
+      try { URL.revokeObjectURL(entry.url); } catch {}
+      this.receivedBlobs.delete(transferId);
     }
-    this.incomingQueue = this.incomingQueue.filter((item) => item.transferId !== transferId);
+    this.incomingQueue = this.incomingQueue.filter((item) => {
+      if (item.transferId !== transferId) return true;
+      item.chunks.length = 0;
+      if (item.writable) {
+        item.writable.abort?.().catch(() => {});
+      }
+      return false;
+    });
+  }
+
+  /** Lets Chromium desktop users pick a save folder once so all multi-GB P2P transfers stream directly to disk. */
+  public async preArmSaveDirectory(): Promise<boolean> {
+    if (typeof window === 'undefined' || typeof (window as any).showDirectoryPicker !== 'function') {
+      return false;
+    }
+    try {
+      this.preArmedDirHandle = await (window as any).showDirectoryPicker({ mode: 'readwrite' });
+      return Boolean(this.preArmedDirHandle);
+    } catch {
+      return false;
+    }
+  }
+
+  /**
+   * Streams an incoming (or recently finished) P2P transfer directly onto local disk via showSaveFilePicker(),
+   * draining any queued chunks and releasing browser RAM immediately.
+   */
+  public async attachSaveFilePicker(transferId: string): Promise<boolean> {
+    if (!supportsDirectDiskStream()) return false;
+
+    const liveItem = this.incomingQueue.find((i) => i.transferId === transferId);
+    const finished = this.receivedBlobs.get(transferId);
+    const suggestedName = liveItem?.fileName || finished?.fileName || 'flashlink-download.bin';
+
+    try {
+      const handle = await (window as any).showSaveFilePicker({ suggestedName });
+      const writable = await handle.createWritable();
+
+      if (liveItem) {
+        liveItem.writeChain = liveItem.writeChain.then(async () => {
+          for (const part of liveItem.chunks) {
+            await writable.write(part);
+          }
+          liveItem.chunks.length = 0;
+          liveItem.writable = writable;
+          liveItem.savedToDisk = true;
+        });
+        await liveItem.writeChain;
+        return true;
+      }
+
+      if (finished) {
+        await writable.write(finished.blob);
+        await writable.close();
+        this.revokeReceivedBlob(transferId);
+        return true;
+      }
+
+      await writable.close();
+      return false;
+    } catch {
+      return false;
+    }
+  }
+
+  private async tryAutoAttachPreArmedFile(item: IncomingTransferBuffer) {
+    if (!this.preArmedDirHandle) return;
+    try {
+      const safeName = item.fileName.replace(/[<>:"/\\|?*]/g, '_') || `flashlink_${Date.now()}`;
+      const fh = await this.preArmedDirHandle.getFileHandle(safeName, { create: true });
+      const writable = await fh.createWritable();
+      item.writeChain = item.writeChain.then(async () => {
+        for (const c of item.chunks) {
+          await writable.write(c);
+        }
+        item.chunks.length = 0;
+        item.writable = writable;
+        item.savedToDisk = true;
+      });
+    } catch {
+      this.preArmedDirHandle = null;
+    }
   }
 
   private attachDataChannelListeners(channel: RTCDataChannel) {
@@ -114,7 +209,7 @@ export class WebRTCService {
     this.dataChannel.bufferedAmountLowThreshold = BUFFER_LOW_THRESHOLD;
 
     this.dataChannel.onopen = () => {
-      console.log('[WebRTC] DataChannel open (Direct P2P chunked stream ready)');
+      console.log('[WebRTC] DataChannel open (128 KB Zero-RAM P2P streaming ready)');
       this.updateState('connected');
     };
 
@@ -127,35 +222,70 @@ export class WebRTCService {
         try {
           const ctrl = JSON.parse(event.data);
           if (ctrl.type === 'file-start') {
-            this.incomingQueue.push({
+            const newItem: IncomingTransferBuffer = {
               transferId: ctrl.transferId,
               fileName: ctrl.fileName,
               fileSize: ctrl.fileSize,
               mimeType: ctrl.mimeType || 'application/octet-stream',
               chatId: ctrl.chatId,
               chunks: [],
+              writable: null,
+              writeChain: Promise.resolve(),
+              savedToDisk: false,
               receivedBytes: 0,
               startedAt: Date.now(),
+            };
+            this.incomingQueue.push(newItem);
+            this.tryAutoAttachPreArmedFile(newItem);
+            this.receiveProgressCallback?.({
+              transferId: newItem.transferId,
+              fileName: newItem.fileName,
+              bytesTransferred: 0,
+              totalBytes: newItem.fileSize,
+              progressPercent: 0,
+              speedMBs: 0,
+              etaSeconds: undefined,
+              savedToDisk: newItem.savedToDisk,
+              canSaveToDisk: supportsDirectDiskStream(),
             });
           } else if (ctrl.type === 'file-end') {
             const idx = this.incomingQueue.findIndex((i) => i.transferId === ctrl.transferId);
             if (idx !== -1) {
               const item = this.incomingQueue.splice(idx, 1)[0];
-              const blob = new Blob(item.chunks, { type: item.mimeType });
-              const blobUrl = URL.createObjectURL(blob);
-              this.receivedBlobUrls.set(item.transferId, blobUrl);
-              this.fileReceivedCallback?.({
-                transferId: item.transferId,
-                fileName: item.fileName,
-                fileSize: item.fileSize,
-                mimeType: item.mimeType,
-                blobUrl,
-                chatId: item.chatId,
+              item.writeChain.then(async () => {
+                if (item.writable) {
+                  await item.writable.close();
+                  this.fileReceivedCallback?.({
+                    transferId: item.transferId,
+                    fileName: item.fileName,
+                    fileSize: item.fileSize,
+                    mimeType: item.mimeType,
+                    blobUrl: '',
+                    savedToDisk: true,
+                    chatId: item.chatId,
+                  });
+                  return;
+                }
+
+                // Mobile / non-FSApi chunked Blob fallback
+                const blob = new Blob(item.chunks, { type: item.mimeType });
+                item.chunks.length = 0;
+                const blobUrl = URL.createObjectURL(blob);
+                this.receivedBlobs.set(item.transferId, { blob, url: blobUrl, fileName: item.fileName });
+                this.fileReceivedCallback?.({
+                  transferId: item.transferId,
+                  fileName: item.fileName,
+                  fileSize: item.fileSize,
+                  mimeType: item.mimeType,
+                  blobUrl,
+                  savedToDisk: false,
+                  chatId: item.chatId,
+                });
               });
             }
           }
         } catch {
-          // Ignore malformed control messages
+          // Ignore malformed control frame
         }
         return;
       }
@@ -169,11 +299,18 @@ export class WebRTCService {
             ? event.data.size
             : 0;
 
-      active.chunks.push(event.data);
+      if (active.writable) {
+        active.writeChain = active.writeChain.then(() => active.writable.write(event.data));
+      } else {
+        active.chunks.push(event.data);
+      }
       active.receivedBytes += chunkByteLen;
 
       const elapsed = Math.max(0.001, (Date.now() - active.startedAt) / 1000);
-      const speedMBs = parseFloat((active.receivedBytes / (1024 * 1024) / elapsed).toFixed(1));
+      const bytesPerSec = active.receivedBytes / elapsed;
+      const speedMBs = parseFloat((bytesPerSec / (1024 * 1024)).toFixed(1));
+      const remaining = Math.max(0, active.fileSize - active.receivedBytes);
+      const etaSeconds = bytesPerSec > 0 ? Math.max(0, Math.ceil(remaining / bytesPerSec)) : undefined;
       const progressPercent =
         active.fileSize > 0 ? Math.min(100, Math.round((active.receivedBytes / active.fileSize) * 100)) : 100;
 
@@ -184,6 +321,9 @@ export class WebRTCService {
         totalBytes: active.fileSize,
         progressPercent,
         speedMBs,
+        etaSeconds,
+        savedToDisk: active.savedToDisk,
+        canSaveToDisk: supportsDirectDiskStream() && !active.savedToDisk,
       });
     };
   }
@@ -293,8 +433,8 @@ export class WebRTCService {
   }
 
   /**
-   * Streams a File over WebRTC DataChannel using 64 KB–256 KB slice reads (never loads full file into RAM)
-   * with bufferedAmountLowThreshold backpressure.
+   * Unlimited zero-RAM file streaming over WebRTC DataChannel using 128 KB slice reads
+   * and bufferedAmountLowThreshold backpressure (supports 500 MB, 2 GB+ smoothly).
    */
   public async sendFile(
     file: File | ArrayBuffer,
@@ -312,8 +452,6 @@ export class WebRTCService {
     const mimeType = isFile ? file.type || 'application/octet-stream' : 'application/octet-stream';
     const transferId = options?.transferId || `p2p_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
 
-    // Adaptive chunk size between 64 KB and 256 KB
-    const chunkSize = totalBytes >= 4 * 1024 * 1024 ? MAX_CHUNK_SIZE : MIN_CHUNK_SIZE;
     const startTime = Date.now();
 
     channel.send(
@@ -336,7 +474,7 @@ export class WebRTCService {
         await this.waitForBufferDrain(channel);
       }
 
-      const end = Math.min(offset + chunkSize, totalBytes);
+      const end = Math.min(offset + CHUNK_SIZE, totalBytes);
       const chunkBuffer = isFile
         ? await file.slice(offset, end).arrayBuffer()
         : (file as ArrayBuffer).slice(offset, end);
@@ -345,13 +483,17 @@ export class WebRTCService {
       offset = end;
 
       const elapsed = Math.max(0.001, (Date.now() - startTime) / 1000);
-      const speedMBs = parseFloat((offset / (1024 * 1024) / elapsed).toFixed(1));
+      const bytesPerSec = offset / elapsed;
+      const speedMBs = parseFloat((bytesPerSec / (1024 * 1024)).toFixed(1));
+      const etaSeconds = bytesPerSec > 0 ? Math.max(0, Math.ceil((totalBytes - offset) / bytesPerSec)) : undefined;
+
       onProgress({
         transferId,
         bytesTransferred: offset,
         totalBytes,
         progressPercent: totalBytes > 0 ? Math.min(100, Math.round((offset / totalBytes) * 100)) : 100,
         speedMBs,
+        etaSeconds,
       });
     }
 

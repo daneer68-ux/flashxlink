@@ -4,12 +4,21 @@ import { authMiddleware, AuthRequest } from '../middleware/auth';
 import {
   assertWholeInr,
   buildSignedTestWebhook,
-  createGatewayOrder,
   getWebhookSecret,
   isRazorpayTestMode,
   toRazorpaySubunits,
   verifyWebhookSignature,
 } from '../services/razorpayAdapter';
+import {
+  PENDING_UPI_WINDOW_MS,
+  buildSignedTestUpiNotify,
+  buildUpiPayUri,
+  computeNotificationDedupId,
+  getOwnerUpiConfig,
+  getUpiRelaySecret,
+  isUpiRelayTestMode,
+  verifyUpiRelaySignature,
+} from '../services/upiRelay';
 
 const router = Router();
 
@@ -56,9 +65,262 @@ function parseWebhookPayload(rawJson: any, headerEventId?: string): ParsedRazorp
   };
 }
 
+/** Shared atomic subscription activation used by Android UPI webhook, Razorpay webhook, and Admin fallback. */
+export async function activateShopPaymentTx(
+  tx: any,
+  params: {
+    payment: any;
+    shop: any;
+    creditedInr: number;
+    externalPaymentId: string;
+    sourceApp: string;
+    notificationId?: string | null;
+    ledgerLabel: string;
+  }
+) {
+  const { payment, shop, creditedInr, externalPaymentId, sourceApp, notificationId, ledgerLabel } = params;
+  const now = new Date();
+
+  const updatedPayment = await tx.payment.update({
+    where: { id: payment.id },
+    data: {
+      status: 'PAID',
+      razorpayPaymentId: externalPaymentId,
+      sourceApp,
+      notificationId: notificationId || payment.notificationId || null,
+      paidAt: now,
+    },
+  });
+
+  await tx.ledgerEntry.create({
+    data: {
+      shopId: shop.id,
+      paymentId: payment.id,
+      entryType: 'SUBSCRIPTION_CREDIT',
+      amountInr: creditedInr,
+      description: ledgerLabel,
+    },
+  });
+
+  const plan = await tx.plan.findUnique({ where: { code: payment.planCode } });
+  const durationDays = plan?.durationDays || 30;
+  const currentExpiry = shop.subscriptionExpiresAt;
+  const baseDate = currentExpiry && currentExpiry.getTime() > now.getTime() ? currentExpiry : now;
+  const newExpiresAt = new Date(baseDate.getTime() + durationDays * 24 * 60 * 60 * 1000);
+
+  const updatedShop = await tx.shop.update({
+    where: { id: shop.id },
+    data: {
+      planCode: 'standard',
+      subscriptionStatus: 'active',
+      subscriptionExpiresAt: newExpiresAt,
+    },
+  });
+
+  return {
+    shop: updatedShop,
+    payment: updatedPayment,
+    newExpiresAt: newExpiresAt.getTime(),
+  };
+}
+
+/** Emits real-time Socket.IO subscription:activated & admin revenue updates to unlock client UI immediately. */
+export function emitSubscriptionActivated(
+  io: any,
+  params: { shop: any; payment: any; sourceApp?: string }
+) {
+  if (!io || !params.shop) return;
+  const expiresAt = params.shop.subscriptionExpiresAt
+    ? params.shop.subscriptionExpiresAt.getTime()
+    : null;
+  const paidAmountInr = params.payment?.payableAmountInr ?? params.payment?.amountInr;
+
+  const payload = {
+    shopId: params.shop.id,
+    paymentId: params.payment?.id,
+    orderRef: params.payment?.razorpayOrderId,
+    planCode: 'standard',
+    subscriptionStatus: 'active',
+    subscriptionExpiresAt: expiresAt,
+    amountInr: paidAmountInr,
+    sourceApp: params.sourceApp || params.payment?.sourceApp || 'upi',
+  };
+
+  io.to(params.shop.ownerUserId).emit('subscription:activated', payload);
+  io.to(params.shop.ownerUserId).emit('subscription-updated', payload);
+  io.emit('admin-revenue-updated', {
+    shopId: params.shop.id,
+    amountInr: paidAmountInr,
+  });
+}
+
 /**
- * Shared atomic, idempotent Razorpay webhook verifier & processor.
- * Used identically by POST /api/webhooks/razorpay and the test-mode simulator.
+ * Signed Android UPI Notification Webhook verifier & atomic processor.
+ * Verifies X-UPI-Relay-Secret via HMAC-SHA256, deduplicates via notification_id/hash,
+ * matches unique PENDING payable_amount_inr, activates subscription, and emits subscription:activated.
+ */
+export async function processVerifiedUpiNotification(params: {
+  rawBody: Buffer | string;
+  signature: string | undefined;
+  io?: any;
+}): Promise<{
+  statusCode: number;
+  body: Record<string, any>;
+}> {
+  const secret = getUpiRelaySecret();
+  if (!verifyUpiRelaySignature(params.rawBody, params.signature, secret)) {
+    return { statusCode: 401, body: { error: 'Invalid X-UPI-Relay-Secret HMAC-SHA256 signature' } };
+  }
+
+  let parsedJson: any;
+  const rawStr = Buffer.isBuffer(params.rawBody) ? params.rawBody.toString('utf8') : String(params.rawBody);
+  try {
+    parsedJson = JSON.parse(rawStr);
+  } catch {
+    return { statusCode: 400, body: { error: 'Malformed JSON payload' } };
+  }
+
+  if (!parsedJson || typeof parsedJson !== 'object') {
+    return { statusCode: 400, body: { error: 'Expected JSON object payload' } };
+  }
+
+  let amountInr: number;
+  try {
+    amountInr = assertWholeInr(parsedJson.amount_inr, 'amount_inr');
+  } catch (err: any) {
+    return { statusCode: 400, body: { error: err.message || 'amount_inr must be a whole INR integer' } };
+  }
+
+  if (amountInr <= 0) {
+    return { statusCode: 400, body: { error: 'amount_inr must be > 0' } };
+  }
+
+  const sourceApp = String(parsedJson.source_app || 'upi').trim().toLowerCase().slice(0, 32) || 'upi';
+  const notificationId =
+    typeof parsedJson.notification_id === 'string' && parsedJson.notification_id.trim()
+      ? parsedJson.notification_id.trim().slice(0, 128)
+      : undefined;
+  const receivedAt = parsedJson.received_at;
+
+  const dedupId = computeNotificationDedupId({
+    notificationId,
+    sourceApp,
+    amountInr,
+    receivedAt,
+    rawBody: rawStr,
+  });
+
+  const result = await prisma.$transaction(async (tx) => {
+    const existingEvent = await tx.webhookEvent.findUnique({
+      where: { webhookEventId: dedupId },
+    });
+    if (existingEvent) {
+      return { deduplicated: true };
+    }
+
+    const now = new Date();
+    // Cleanly expire any stale PENDING reservations before matching
+    await tx.payment.updateMany({
+      where: { status: 'PENDING', expiresAt: { lte: now } },
+      data: { status: 'EXPIRED' },
+    });
+
+    const pendingOrder = await tx.payment.findFirst({
+      where: {
+        status: 'PENDING',
+        payableAmountInr: amountInr,
+        OR: [{ expiresAt: null }, { expiresAt: { gt: now } }],
+      },
+      orderBy: { createdAt: 'desc' },
+      include: { shop: true },
+    });
+
+    if (!pendingOrder) {
+      return { notFound: true };
+    }
+
+    await tx.webhookEvent.create({
+      data: {
+        webhookEventId: dedupId,
+        eventType: `upi.credit.${sourceApp}`,
+        razorpayOrderId: pendingOrder.razorpayOrderId,
+        razorpayPaymentId: notificationId || dedupId,
+      },
+    });
+
+    const activated = await activateShopPaymentTx(tx, {
+      payment: pendingOrder,
+      shop: pendingOrder.shop,
+      creditedInr: amountInr,
+      externalPaymentId: notificationId || `upi_${sourceApp}_${Date.now()}`,
+      sourceApp,
+      notificationId: notificationId || dedupId,
+      ledgerLabel: `${pendingOrder.shop.name} — UPI Credit (${sourceApp}) ₹${amountInr}`,
+    });
+
+    return {
+      activated: true,
+      shop: activated.shop,
+      payment: activated.payment,
+    };
+  });
+
+  if ('deduplicated' in result && result.deduplicated) {
+    return {
+      statusCode: 200,
+      body: { ok: true, deduplicated: true, dedupId },
+    };
+  }
+  if ('notFound' in result && result.notFound) {
+    return {
+      statusCode: 404,
+      body: { ok: false, error: `No active PENDING UPI order found for ₹${amountInr}` },
+    };
+  }
+
+  emitSubscriptionActivated(params.io, {
+    shop: result.shop,
+    payment: result.payment,
+    sourceApp,
+  });
+
+  return {
+    statusCode: 200,
+    body: {
+      ok: true,
+      status: 'PAID',
+      orderRef: result.payment?.razorpayOrderId,
+      amountInr,
+      sourceApp,
+      dedupId,
+      subscriptionExpiresAt: result.shop?.subscriptionExpiresAt?.getTime() || null,
+    },
+  };
+}
+
+// Raw-body Express handler mounted BEFORE express.json() at POST /api/webhooks/upi-notify
+export async function handleUpiNotifyWebhook(req: Request, res: Response): Promise<void> {
+  try {
+    const rawBody = Buffer.isBuffer(req.body)
+      ? req.body
+      : Buffer.from(typeof req.body === 'string' ? req.body : JSON.stringify(req.body || {}), 'utf8');
+    const signature = req.header('x-upi-relay-secret');
+
+    const outcome = await processVerifiedUpiNotification({
+      rawBody,
+      signature,
+      io: req.app.get('io'),
+    });
+
+    res.status(outcome.statusCode).json(outcome.body);
+  } catch (err: any) {
+    console.error('[Webhook] UPI notify error:', err);
+    res.status(500).json({ error: err.message || 'UPI notification webhook failed' });
+  }
+}
+
+/**
+ * Legacy Razorpay webhook verifier kept intact so Razorpay compatibility tests keep working cleanly.
  */
 export async function processVerifiedRazorpayWebhook(params: {
   rawBody: Buffer | string;
@@ -84,10 +346,9 @@ export async function processVerifiedRazorpayWebhook(params: {
 
   const evt = parseWebhookPayload(parsedJson, params.headerEventId);
   if (!evt) {
-    return { statusCode: 400, body: { error: 'Missing required Razorpay webhook event fields' } };
+    return { statusCode: 400, body: { error: 'Missing required webhook event fields' } };
   }
 
-  // Only process successful capture/paid events; acknowledge unrelated event types cleanly
   if (!['payment.captured', 'order.paid', 'subscription.charged'].includes(evt.eventType)) {
     return { statusCode: 200, body: { ok: true, ignored: true, eventType: evt.eventType } };
   }
@@ -112,8 +373,8 @@ export async function processVerifiedRazorpayWebhook(params: {
       return { notFound: true };
     }
 
-    // Verify currency & converted subunit amount match expected whole-INR payment
-    const expectedSubunits = toRazorpaySubunits(payment.amountInr);
+    const expectedInr = payment.payableAmountInr ?? payment.amountInr;
+    const expectedSubunits = toRazorpaySubunits(expectedInr);
     if (evt.currency !== 'INR' || evt.amountSubunits !== expectedSubunits) {
       return {
         amountMismatch: true,
@@ -139,46 +400,19 @@ export async function processVerifiedRazorpayWebhook(params: {
       };
     }
 
-    const now = new Date();
-    const updatedPayment = await tx.payment.update({
-      where: { id: payment.id },
-      data: {
-        status: 'PAID',
-        razorpayPaymentId: evt.razorpayPaymentId || payment.razorpayPaymentId,
-        paidAt: now,
-      },
-    });
-
-    await tx.ledgerEntry.create({
-      data: {
-        shopId: payment.shopId,
-        paymentId: payment.id,
-        entryType: 'SUBSCRIPTION_CREDIT',
-        amountInr: payment.amountInr,
-        description: `${payment.shop.name} — Standard Monthly Plan (₹${payment.amountInr})`,
-      },
-    });
-
-    const plan = await tx.plan.findUnique({ where: { code: payment.planCode } });
-    const durationDays = plan?.durationDays || 30;
-    const currentExpiry = payment.shop.subscriptionExpiresAt;
-    const baseDate = currentExpiry && currentExpiry.getTime() > now.getTime() ? currentExpiry : now;
-    const newExpiresAt = new Date(baseDate.getTime() + durationDays * 24 * 60 * 60 * 1000);
-
-    const updatedShop = await tx.shop.update({
-      where: { id: payment.shopId },
-      data: {
-        planCode: 'standard',
-        subscriptionStatus: 'active',
-        subscriptionExpiresAt: newExpiresAt,
-      },
+    const activated = await activateShopPaymentTx(tx, {
+      payment,
+      shop: payment.shop,
+      creditedInr: expectedInr,
+      externalPaymentId: evt.razorpayPaymentId || `rzp_${Date.now()}`,
+      sourceApp: 'razorpay',
+      ledgerLabel: `${payment.shop.name} — Standard Monthly Plan (₹${expectedInr})`,
     });
 
     return {
       activated: true,
-      shop: updatedShop,
-      payment: updatedPayment,
-      newExpiresAt: newExpiresAt.getTime(),
+      shop: activated.shop,
+      payment: activated.payment,
     };
   });
 
@@ -197,21 +431,11 @@ export async function processVerifiedRazorpayWebhook(params: {
     };
   }
 
-  if (params.io && result.shop) {
-    params.io.to(result.shop.ownerUserId).emit('subscription-updated', {
-      shopId: result.shop.id,
-      planCode: 'standard',
-      subscriptionStatus: 'active',
-      subscriptionExpiresAt: result.shop.subscriptionExpiresAt
-        ? result.shop.subscriptionExpiresAt.getTime()
-        : null,
-      amountInr: result.payment?.amountInr,
-    });
-    params.io.emit('admin-revenue-updated', {
-      shopId: result.shop.id,
-      amountInr: result.payment?.amountInr,
-    });
-  }
+  emitSubscriptionActivated(params.io, {
+    shop: result.shop,
+    payment: result.payment,
+    sourceApp: 'razorpay',
+  });
 
   return {
     statusCode: 200,
@@ -221,13 +445,12 @@ export async function processVerifiedRazorpayWebhook(params: {
       webhookEventId: evt.eventId,
       razorpayOrderId: evt.razorpayOrderId,
       razorpayPaymentId: evt.razorpayPaymentId,
-      amountInr: result.payment?.amountInr,
+      amountInr: result.payment?.payableAmountInr ?? result.payment?.amountInr,
       subscriptionExpiresAt: result.shop?.subscriptionExpiresAt?.getTime() || null,
     },
   };
 }
 
-// Raw-body Express route handler mounted directly at POST /api/webhooks/razorpay
 export async function handleRazorpayWebhook(req: Request, res: Response): Promise<void> {
   try {
     const rawBody = Buffer.isBuffer(req.body)
@@ -264,14 +487,14 @@ router.get('/plans', async (_req: Request, res: Response) => {
         dailyFileLimit: p.dailyFileLimit,
         maxFileMb: p.maxFileMb,
       })),
-      testMode: isRazorpayTestMode(),
+      testMode: isUpiRelayTestMode() || isRazorpayTestMode(),
     });
   } catch (err: any) {
     res.status(500).json({ error: 'Failed to load plans' });
   }
 });
 
-// POST /api/billing/checkout — Creates clean whole-INR Razorpay order (with Admin custom price / coupon if present)
+// POST /api/billing/checkout — Reserves unique whole-INR PENDING UPI order (15 min TTL, +1 bump on collision)
 router.post('/checkout', authMiddleware, async (req: AuthRequest, res: Response): Promise<void> => {
   try {
     const userId = req.userId!;
@@ -308,16 +531,8 @@ router.post('/checkout', authMiddleware, async (req: AuthRequest, res: Response)
 
     // If custom price or coupon reduces payable amount to ₹0, activate immediately
     if (amountInr === 0) {
-      const zeroOrderId = `order_free_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
-      const now = new Date();
-      const durationDays = standardPlan?.durationDays || 30;
-      const baseDate =
-        shop.subscriptionExpiresAt && shop.subscriptionExpiresAt.getTime() > now.getTime()
-          ? shop.subscriptionExpiresAt
-          : now;
-      const newExpiresAt = new Date(baseDate.getTime() + durationDays * 24 * 60 * 60 * 1000);
-
-      await prisma.$transaction(async (tx) => {
+      const zeroOrderId = `FLXFREE${Date.now().toString().slice(-6)}${Math.random().toString(36).slice(2, 5).toUpperCase()}`;
+      const activated = await prisma.$transaction(async (tx) => {
         const payment = await tx.payment.create({
           data: {
             shopId: shop.id,
@@ -325,91 +540,125 @@ router.post('/checkout', authMiddleware, async (req: AuthRequest, res: Response)
             baseAmountInr,
             discountInr,
             amountInr: 0,
+            payableAmountInr: 0,
             couponCode: appliedCoupon,
             status: 'PAID',
             razorpayOrderId: zeroOrderId,
             razorpayPaymentId: 'promo_zero_inr',
-            paidAt: now,
+            sourceApp: 'promo',
+            paidAt: new Date(),
           },
         });
-        await tx.ledgerEntry.create({
-          data: {
-            shopId: shop.id,
-            paymentId: payment.id,
-            entryType: 'SUBSCRIPTION_CREDIT',
-            amountInr: 0,
-            description: `${shop.name} — Promo Activation (₹0)`,
-          },
+        return activateShopPaymentTx(tx, {
+          payment,
+          shop,
+          creditedInr: 0,
+          externalPaymentId: 'promo_zero_inr',
+          sourceApp: 'promo',
+          ledgerLabel: `${shop.name} — Promo Activation (₹0)`,
         });
-        await tx.shop.update({
-          where: { id: shop.id },
-          data: {
-            planCode: 'standard',
-            subscriptionStatus: 'active',
-            subscriptionExpiresAt: newExpiresAt,
-          },
-        });
+      });
+
+      emitSubscriptionActivated(req.app.get('io'), {
+        shop: activated.shop,
+        payment: activated.payment,
+        sourceApp: 'promo',
       });
 
       res.json({
         instantActivated: true,
         status: 'PAID',
+        orderRef: zeroOrderId,
         razorpayOrderId: zeroOrderId,
         baseAmountInr,
         discountInr,
         amountInr: 0,
+        payableAmountInr: 0,
         couponCode: appliedCoupon,
-        subscriptionExpiresAt: newExpiresAt.getTime(),
+        subscriptionExpiresAt: activated.newExpiresAt,
       });
       return;
     }
 
-    const receipt = `rcpt_${shop.slug.slice(0, 14)}_${Date.now().toString().slice(-6)}`;
-    const gatewayOrder = await createGatewayOrder({
-      amountInr,
-      receipt,
-      notes: {
-        shopId: shop.id,
-        shopSlug: shop.slug,
-        planCode: 'standard',
-        amountInr: String(amountInr),
-      },
+    const orderRef = `FLX${Date.now().toString().slice(-6)}${Math.floor(100 + Math.random() * 900)}`;
+    const expiresAt = new Date(Date.now() + PENDING_UPI_WINDOW_MS);
+
+    const createdPayment = await prisma.$transaction(async (tx) => {
+      const now = new Date();
+      // Expire stale reservations globally AND supersede this shop's prior open PENDING order
+      await tx.payment.updateMany({
+        where: {
+          status: 'PENDING',
+          OR: [{ expiresAt: { lte: now } }, { shopId: shop.id }],
+        },
+        data: { status: 'EXPIRED' },
+      });
+
+      const activeOthers = await tx.payment.findMany({
+        where: {
+          status: 'PENDING',
+          OR: [{ expiresAt: null }, { expiresAt: { gt: now } }],
+        },
+        select: { payableAmountInr: true, amountInr: true },
+      });
+
+      const reservedAmounts = new Set(
+        activeOthers.map((p) => (p.payableAmountInr !== null ? p.payableAmountInr : p.amountInr))
+      );
+
+      let uniquePayable = amountInr;
+      while (reservedAmounts.has(uniquePayable)) {
+        uniquePayable += 1;
+      }
+
+      return tx.payment.create({
+        data: {
+          shopId: shop.id,
+          planCode: 'standard',
+          baseAmountInr,
+          discountInr,
+          amountInr,
+          payableAmountInr: uniquePayable,
+          couponCode: appliedCoupon,
+          status: 'PENDING',
+          razorpayOrderId: orderRef,
+          expiresAt,
+        },
+      });
     });
 
-    const payment = await prisma.payment.create({
-      data: {
-        shopId: shop.id,
-        planCode: 'standard',
-        baseAmountInr,
-        discountInr,
-        amountInr,
-        couponCode: appliedCoupon,
-        status: 'CREATED',
-        razorpayOrderId: gatewayOrder.razorpayOrderId,
-      },
+    const payableAmountInr = createdPayment.payableAmountInr ?? createdPayment.amountInr;
+    const ownerUpi = getOwnerUpiConfig();
+    const upiUrl = buildUpiPayUri({
+      payableAmountInr,
+      orderRef,
     });
 
     res.json({
-      paymentId: payment.id,
-      status: payment.status,
-      razorpayOrderId: gatewayOrder.razorpayOrderId,
-      keyId: gatewayOrder.keyId,
-      gatewayAmountSubunits: gatewayOrder.gatewayAmountSubunits,
+      paymentId: createdPayment.id,
+      status: createdPayment.status,
+      orderRef,
+      razorpayOrderId: orderRef,
       baseAmountInr,
       discountInr,
       amountInr,
+      payableAmountInr,
+      upiUrl,
+      ownerUpiId: ownerUpi.pa,
+      ownerUpiName: ownerUpi.pn,
+      expiresAt: expiresAt.getTime(),
       couponCode: appliedCoupon,
       currency: 'INR',
-      testMode: gatewayOrder.testMode,
+      testMode: isUpiRelayTestMode(),
       isCustomPrice: shop.customPriceInr !== null && shop.customPriceInr !== undefined,
     });
   } catch (err: any) {
     console.error('[Billing] Checkout error:', err);
-    res.status(500).json({ error: err.message || 'Failed to initiate Razorpay checkout' });
+    res.status(500).json({ error: err.message || 'Failed to initiate UPI checkout' });
   }
 });
 
-// GET /api/billing/orders/:orderId — Frontend polling while awaiting webhook
+// GET /api/billing/orders/:orderId — Check live status of pending UPI checkout
 router.get('/orders/:orderId', authMiddleware, async (req: AuthRequest, res: Response): Promise<void> => {
   try {
     const payment = await prisma.payment.findUnique({
@@ -423,10 +672,13 @@ router.get('/orders/:orderId', authMiddleware, async (req: AuthRequest, res: Res
 
     res.json({
       paymentId: payment.id,
+      orderRef: payment.razorpayOrderId,
       razorpayOrderId: payment.razorpayOrderId,
       razorpayPaymentId: payment.razorpayPaymentId,
       status: payment.status,
       amountInr: payment.amountInr,
+      payableAmountInr: payment.payableAmountInr ?? payment.amountInr,
+      expiresAt: payment.expiresAt ? payment.expiresAt.getTime() : null,
       paidAt: payment.paidAt ? payment.paidAt.getTime() : null,
       subscriptionExpiresAt: payment.shop.subscriptionExpiresAt
         ? payment.shop.subscriptionExpiresAt.getTime()
@@ -437,7 +689,49 @@ router.get('/orders/:orderId', authMiddleware, async (req: AuthRequest, res: Res
   }
 });
 
-// POST /api/billing/test/simulate-webhook — Signed test webhook simulator (TEST MODE ONLY)
+// POST /api/billing/test/simulate-upi-notify — Signed Android UPI credit test simulator (TEST MODE ONLY)
+router.post('/test/simulate-upi-notify', authMiddleware, async (req: AuthRequest, res: Response): Promise<void> => {
+  try {
+    if (!isUpiRelayTestMode()) {
+      res.status(403).json({ error: 'Test simulation is disabled in live production mode.' });
+      return;
+    }
+
+    const { orderRef, sourceApp } = req.body as { orderRef?: string; sourceApp?: string };
+    if (!orderRef) {
+      res.status(400).json({ error: 'orderRef is required' });
+      return;
+    }
+
+    const payment = await prisma.payment.findUnique({
+      where: { razorpayOrderId: orderRef },
+      include: { shop: true },
+    });
+    if (!payment || payment.shop.ownerUserId !== req.userId!) {
+      res.status(404).json({ error: 'Order not found for your shop' });
+      return;
+    }
+
+    const payableAmountInr = payment.payableAmountInr ?? payment.amountInr;
+    const simulated = buildSignedTestUpiNotify({
+      payableAmountInr,
+      sourceApp: sourceApp || 'phonepe',
+    });
+
+    const outcome = await processVerifiedUpiNotification({
+      rawBody: Buffer.from(simulated.rawBody, 'utf8'),
+      signature: simulated.signature,
+      io: req.app.get('io'),
+    });
+
+    res.status(outcome.statusCode).json(outcome.body);
+  } catch (err: any) {
+    console.error('[Billing] Simulate UPI notify error:', err);
+    res.status(500).json({ error: err.message || 'UPI notification simulation failed' });
+  }
+});
+
+// Kept for Razorpay webhook test compatibility
 router.post('/test/simulate-webhook', authMiddleware, async (req: AuthRequest, res: Response): Promise<void> => {
   try {
     if (!isRazorpayTestMode()) {
@@ -460,9 +754,10 @@ router.post('/test/simulate-webhook', authMiddleware, async (req: AuthRequest, r
       return;
     }
 
+    const expectedInr = payment.payableAmountInr ?? payment.amountInr;
     const simulated = buildSignedTestWebhook({
       razorpayOrderId: payment.razorpayOrderId,
-      amountInr: payment.amountInr,
+      amountInr: expectedInr,
     });
 
     const outcome = await processVerifiedRazorpayWebhook({
@@ -474,7 +769,6 @@ router.post('/test/simulate-webhook', authMiddleware, async (req: AuthRequest, r
 
     res.status(outcome.statusCode).json(outcome.body);
   } catch (err: any) {
-    console.error('[Billing] Simulate webhook error:', err);
     res.status(500).json({ error: err.message || 'Webhook simulation failed' });
   }
 });

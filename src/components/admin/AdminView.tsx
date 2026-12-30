@@ -56,9 +56,12 @@ interface AdminOverviewResponse {
     shopId: string;
     shopName: string;
     amountInr: number;
+    payableAmountInr?: number;
     status: string;
+    sourceApp?: string | null;
     razorpayOrderId: string;
     razorpayPaymentId: string | null;
+    expiresAt?: number | null;
     paidAt: number | null;
     createdAt: number;
   }>;
@@ -94,6 +97,7 @@ export const AdminView: React.FC = () => {
   const [newCouponCode, setNewCouponCode] = useState('');
   const [newCouponDiscount, setNewCouponDiscount] = useState('');
   const [creatingCoupon, setCreatingCoupon] = useState(false);
+  const [approvingPaymentId, setApprovingPaymentId] = useState<string | null>(null);
 
   const loadOverview = useCallback(async (tokenToUse: string) => {
     if (!tokenToUse) return;
@@ -243,6 +247,32 @@ export const AdminView: React.FC = () => {
     }
   };
 
+  const handleApproveFallbackPayment = async (paymentId: string) => {
+    if (!adminToken) return;
+    setApprovingPaymentId(paymentId);
+    try {
+      const res = await apiService.post<{ success: boolean; amountInr: number }>(
+        `/admin/payments/${encodeURIComponent(paymentId)}/approve`,
+        {},
+        adminToken
+      );
+      addToast({
+        type: 'success',
+        title: `Approved ₹${res.amountInr}`,
+        description: 'Shop Standard plan activated via admin fallback.',
+      });
+      loadOverview(adminToken);
+    } catch (err: any) {
+      addToast({
+        type: 'error',
+        title: 'Approve Failed',
+        description: err?.message || 'Could not approve payment.',
+      });
+    } finally {
+      setApprovingPaymentId(null);
+    }
+  };
+
   if (!adminToken) {
     return (
       <div className="min-h-screen w-full bg-[#0A0B0E] text-white flex items-center justify-center p-4">
@@ -363,6 +393,50 @@ export const AdminView: React.FC = () => {
                 </div>
               </GlassCard>
             </div>
+
+            {/* Pending UPI Offline Fallback Approvals (only shown when PENDING orders await phone relay) */}
+            {overview.payments.some((p) => p.status === 'PENDING' || p.status === 'CREATED') && (
+              <GlassCard className="p-5 space-y-3 border border-amber-500/30">
+                <div className="flex items-center justify-between">
+                  <h2 className="text-base font-bold text-white flex items-center gap-2">
+                    Pending UPI Fallback Queue
+                  </h2>
+                  <span className="text-[11px] text-amber-300">
+                    Use 1-click Approve only if phone relay was offline
+                  </span>
+                </div>
+                <div className="space-y-2">
+                  {overview.payments
+                    .filter((p) => p.status === 'PENDING' || p.status === 'CREATED')
+                    .map((p) => {
+                      const amt = p.payableAmountInr ?? p.amountInr;
+                      return (
+                        <div
+                          key={p.id}
+                          className="rounded-xl bg-black/35 border border-white/10 px-3.5 py-2.5 flex items-center justify-between gap-3 text-xs"
+                        >
+                          <div className="min-w-0">
+                            <div className="font-semibold text-white truncate">
+                              {p.shopName} • <span className="text-amber-300">₹{amt}</span>
+                            </div>
+                            <div className="text-[11px] text-slate-400 font-mono truncate">
+                              {p.razorpayOrderId} • {new Date(p.createdAt).toLocaleTimeString('en-IN')}
+                            </div>
+                          </div>
+                          <Button
+                            size="sm"
+                            variant="primary"
+                            disabled={approvingPaymentId === p.id}
+                            onClick={() => handleApproveFallbackPayment(p.id)}
+                          >
+                            {approvingPaymentId === p.id ? 'Approving...' : `Approve ₹${amt}`}
+                          </Button>
+                        </div>
+                      );
+                    })}
+                </div>
+              </GlassCard>
+            )}
 
             {/* Print Shops & Owner-Only Custom Pricing */}
             <GlassCard className="p-5 space-y-4">

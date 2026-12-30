@@ -87,11 +87,14 @@ export interface ActiveTransfer {
   bytesTransferred?: number;
   progressPercent: number; // 0 to 100
   transferSpeedMBs: number; // e.g. 45.2
+  etaSeconds?: number;
   status: 'connecting' | 'transferring' | 'completed' | 'failed' | 'cancelled';
   transferMode: TransferMode;
   direction?: 'send' | 'receive';
   fileUrl?: string;
   blobUrl?: string;
+  savedToDisk?: boolean;
+  canSaveToDisk?: boolean;
   chatId?: string;
   startedAt: number;
 }
@@ -151,10 +154,13 @@ export interface ShopPaymentRecord {
   baseAmountInr: number;
   discountInr: number;
   amountInr: number;
+  payableAmountInr?: number;
   couponCode: string | null;
-  status: 'CREATED' | 'PAID' | 'FAILED';
+  status: 'PENDING' | 'CREATED' | 'PAID' | 'FAILED' | 'EXPIRED';
+  sourceApp?: string | null;
   razorpayOrderId: string;
   razorpayPaymentId: string | null;
+  expiresAt?: number | null;
   createdAt: number;
   paidAt: number | null;
 }
@@ -162,13 +168,19 @@ export interface ShopPaymentRecord {
 export interface BillingCheckoutOrder {
   instantActivated?: boolean;
   paymentId?: string;
-  status: 'CREATED' | 'PAID';
+  status: 'PENDING' | 'CREATED' | 'PAID' | 'EXPIRED';
+  orderRef?: string;
   razorpayOrderId: string;
   keyId?: string;
   gatewayAmountSubunits?: number;
   baseAmountInr: number;
   discountInr: number;
   amountInr: number;
+  payableAmountInr?: number;
+  upiUrl?: string;
+  ownerUpiId?: string;
+  ownerUpiName?: string;
+  expiresAt?: number;
   couponCode: string | null;
   currency?: 'INR';
   testMode?: boolean;

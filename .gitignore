@@ -1,0 +1,51 @@
+# Dependencies
+node_modules/
+server/node_modules/
+
+# Environment variables (never commit real secrets)
+.env
+.env.*
+!.env.example
+server/.env
+server/.env.*
+!server/.env.example
+
+# Production build outputs
+dist/
+server/dist/
+
+# Database, uploaded user files, and tunnel runtime artifacts
+*.db
+*.db-journal
+*.db-shm
+*.db-wal
+*.sqlite
+server/dev.db*
+server/uploads/
+.tunnel-url
+server/.tunnel-url
+
+# Logs and temporary files
+logs/
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+tmp/
+*.tmp
+*.temp
+.cache/
+
+# OS / Editor / Local captures / Non-project folders
+.DS_Store
+Thumbs.db
+desktop.ini
+.vscode/
+.idea/
+Captures/
+RVRJC STORE/
+powershell.cmd
+\{
+\{c.kill\(\)
+

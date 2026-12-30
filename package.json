@@ -1,0 +1,43 @@
+{
+  "name": "flashlink-x",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "scripts": {
+    "dev": "node run-dev.cjs",
+    "start": "node server/dist/index.js",
+    "start:tunnel": "node run-prod.cjs",
+    "share": "node run-prod.cjs",
+    "dev:client": "vite",
+    "dev:server": "node server.js",
+    "build:client": "tsc && vite build",
+    "build:server": "npm --prefix server run prisma:generate && npm --prefix server run build",
+    "deploy:build": "npm install --include=dev && npm --prefix server install --include=dev && npm run build",
+    "build": "npm --prefix server run prisma:generate && npm --prefix server run build && tsc && vite build",
+    "lint": "tsc --noEmit",
+    "preview": "vite preview"
+  },
+  "dependencies": {
+    "framer-motion": "^11.2.10",
+    "idb": "^8.0.0",
+    "lucide-react": "^0.395.0",
+    "qrcode": "^1.5.3",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1",
+    "socket.io-client": "^4.7.5",
+    "zod": "^3.23.8"
+  },
+  "devDependencies": {
+    "@types/node": "^20.14.2",
+    "@types/qrcode": "^1.5.5",
+    "@types/react": "^18.3.3",
+    "@types/react-dom": "^18.3.0",
+    "@vitejs/plugin-react": "^4.3.0",
+    "autoprefixer": "^10.4.19",
+    "cloudflared": "^0.7.3",
+    "postcss": "^8.4.38",
+    "tailwindcss": "^3.4.4",
+    "typescript": "^5.4.5",
+    "vite": "^5.2.13"
+  }
+}

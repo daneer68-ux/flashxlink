@@ -1,0 +1,79 @@
+datasource db {
+  provider = "sqlite"
+  url      = "file:../dev.db"
+}
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+model User {
+  id           String    @id @default(uuid())
+  flashId      String    @unique // e.g. @Flash-72AXQ
+  username     String    @unique
+  displayName  String
+  passwordHash String?   // Optional account login
+  isOnline     Boolean   @default(false)
+  lastSeen     DateTime  @default(now())
+  createdAt    DateTime  @default(now())
+  devices      Device[]
+  pairingsSent Pairing[] @relation("PairingSender")
+  pairingsRecv Pairing[] @relation("PairingReceiver")
+}
+
+model Device {
+  id          String         @id @default(uuid())
+  userId      String
+  user        User           @relation(fields: [userId], references: [id])
+  deviceName  String
+  deviceType  String         // phone | laptop | tablet | desktop
+  platform    String         // windows | mac | linux | android | ios
+  ipAddress   String?
+  socketId    String?
+  isOnline    Boolean        @default(false)
+  lastSyncAt  DateTime       @default(now())
+  createdAt   DateTime       @default(now())
+  transfers   FileTransfer[]
+}
+
+model Pairing {
+  id         String   @id @default(uuid())
+  senderId   String
+  sender     User     @relation("PairingSender", fields: [senderId], references: [id])
+  receiverId String
+  receiver   User     @relation("PairingReceiver", fields: [receiverId], references: [id])
+  status     String   // pending | accepted | blocked
+  createdAt  DateTime @default(now())
+}
+
+model Chat {
+  id           String    @id @default(uuid())
+  participants String    // Comma-separated User IDs
+  createdAt    DateTime  @default(now())
+  messages     Message[]
+}
+
+model Message {
+  id         String   @id @default(uuid())
+  chatId     String
+  chat       Chat     @relation(fields: [chatId], references: [id])
+  senderId   String
+  senderName String
+  content    String
+  type       String   // text | file | clipboard
+  status     String   // sending | sent | delivered | seen
+  createdAt  DateTime @default(now())
+}
+
+model FileTransfer {
+  id          String   @id @default(uuid())
+  deviceId    String
+  device      Device   @relation(fields: [deviceId], references: [id])
+  fileName    String
+  fileSize    Int
+  mimeType    String
+  progress    Int      @default(0)
+  status      String   // transferring | completed | failed | cancelled
+  direction   String   // send | receive
+  createdAt   DateTime @default(now())
+}

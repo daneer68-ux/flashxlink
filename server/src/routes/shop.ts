@@ -1,4 +1,5 @@
 import { Router, Request, Response } from 'express';
+import bcrypt from 'bcryptjs';
 import multer from 'multer';
 import path from 'path';
 import fs from 'fs';
@@ -11,6 +12,7 @@ import {
   deleteStoredFileIfUnreferenced,
   ensureUploadsDir,
   extractStoredFilenameFromUrl,
+  registerStoredFile,
   UPLOADS_DIR,
 } from '../utils/fileStorage';
 
@@ -140,16 +142,37 @@ function serializeJob(j: any) {
   };
 }
 
-async function ensureUserShop(userId: string, preferredName?: string) {
+async function createShopForOwnerWithVerifiedPin(userId: string, preferredName?: string, rawPin?: string) {
   const existing = await prisma.shop.findUnique({ where: { ownerUserId: userId } });
-  if (existing) return existing;
-
   const owner = await prisma.user.findUnique({ where: { id: userId } });
-  const shopName = preferredName?.trim() || `${owner?.displayName || owner?.username || 'My'} Print Shop`;
-  const { chat } = await createOrGetDropboxForOwner(userId, shopName, false);
-  const slug = await generateUniqueShopSlug(owner?.username || shopName);
+  if (!owner) {
+    throw new Error('User account not found');
+  }
 
-  return prisma.shop.create({
+  if (existing) {
+    return { shop: existing, requiresPinSetup: !owner.pinHash };
+  }
+
+  // Enforce 6-digit owner PIN before creating ANY new Print Shop
+  if (!owner.pinHash) {
+    const cleanPin = String(rawPin ?? '').trim();
+    if (!/^\d{6}$/.test(cleanPin)) {
+      const err: any = new Error('A 6-digit owner PIN is required to create a print shop.');
+      err.statusCode = 400;
+      throw err;
+    }
+    const pinHash = await bcrypt.hash(cleanPin, 10);
+    await prisma.user.update({
+      where: { id: owner.id },
+      data: { pinHash, failedAuthAttempts: 0, lockedUntil: null },
+    });
+  }
+
+  const shopName = preferredName?.trim() || `${owner.displayName || owner.username || 'My'} Print Shop`;
+  const { chat } = await createOrGetDropboxForOwner(userId, shopName, false);
+  const slug = await generateUniqueShopSlug(owner.username || shopName);
+
+  const createdShop = await prisma.shop.create({
     data: {
       ownerUserId: userId,
       slug,
@@ -159,6 +182,8 @@ async function ensureUserShop(userId: string, preferredName?: string) {
       subscriptionStatus: 'active',
     },
   });
+
+  return { shop: createdShop, requiresPinSetup: false };
 }
 
 /** Shared helper for creating a PrintJob (used by both multipart & parallel chunked submissions). */
@@ -334,18 +359,19 @@ async function deletePrintJobCompletely(job: any, io: any, fallbackUserIds: stri
   }
 }
 
-// POST /api/shop/setup — Create or fetch permanent Print Shop for current user
+// POST /api/shop/setup — Create Print Shop (strictly requires 6-digit owner PIN)
 router.post('/setup', authMiddleware, async (req: AuthRequest, res: Response) => {
   try {
     const userId = req.userId!;
-    const { name } = req.body as { name?: string };
-    const shop = await ensureUserShop(userId, name);
+    const { name, pin } = req.body as { name?: string; pin?: string };
+    const { shop, requiresPinSetup } = await createShopForOwnerWithVerifiedPin(userId, name, pin);
     const meta = await getShopLimitsAndRate(shop);
     const todayFileCount = await countTodayJobs(shop.id);
 
     res.json({
       shop: {
         ...shop,
+        requiresPinSetup,
         subscriptionExpiresAt: shop.subscriptionExpiresAt ? shop.subscriptionExpiresAt.getTime() : null,
         createdAt: shop.createdAt.getTime(),
         updatedAt: shop.updatedAt.getTime(),
@@ -355,15 +381,22 @@ router.post('/setup', authMiddleware, async (req: AuthRequest, res: Response) =>
     });
   } catch (err: any) {
     console.error('[Shop] Setup error:', err);
-    res.status(500).json({ error: err.message || 'Failed to setup print shop' });
+    res.status(err.statusCode || 500).json({ error: err.message || 'Failed to setup print shop' });
   }
 });
 
-// GET /api/shop/me — Today-first (IST Asia/Kolkata) print queue & shop summary
-router.get('/me', authMiddleware, async (req: AuthRequest, res: Response) => {
+// GET /api/shop/me — Today-first (IST Asia/Kolkata) print queue & shop summary (never auto-creates without PIN)
+router.get('/me', authMiddleware, async (req: AuthRequest, res: Response): Promise<void> => {
   try {
     const userId = req.userId!;
-    const shop = await ensureUserShop(userId);
+    const [shop, owner] = await Promise.all([
+      prisma.shop.findUnique({ where: { ownerUserId: userId } }),
+      prisma.user.findUnique({ where: { id: userId }, select: { pinHash: true } }),
+    ]);
+    if (!shop) {
+      res.status(404).json({ error: 'Print shop not created yet.' });
+      return;
+    }
     await cleanupExpiredJobs(shop.id);
 
     const istStart = getIstStartOfDayDate();
@@ -424,6 +457,7 @@ router.get('/me', authMiddleware, async (req: AuthRequest, res: Response) => {
               : 'active',
         subscriptionExpiresAt: shop.subscriptionExpiresAt ? shop.subscriptionExpiresAt.getTime() : null,
         todayFileCount,
+        requiresPinSetup: !owner?.pinHash,
         createdAt: shop.createdAt.getTime(),
       },
       jobs: todayJobs.map(serializeJob),
@@ -797,6 +831,13 @@ router.post(
       }
 
       const fileUrl = `/api/files/download/${encodeURIComponent(file.filename)}`;
+      await registerStoredFile({
+        filename: file.filename,
+        uploaderUserId: req.userId!,
+        shopId: shop.id,
+        isRelayTemp: false,
+      });
+
       const jobPayload = await createAndBroadcastPrintJob({
         req,
         shop,
@@ -846,6 +887,12 @@ router.post('/public/:slug/submit-chunked', authMiddleware, async (req: AuthRequ
       return;
     }
 
+    const storedRecord = await prisma.storedFile.findUnique({ where: { filename: storedFilename } });
+    if (!storedRecord || storedRecord.uploaderUserId !== req.userId!) {
+      res.status(403).json({ error: 'You do not own this uploaded file.' });
+      return;
+    }
+
     const actualSize = fs.statSync(diskPath).size;
     const [meta, todayFileCount] = await Promise.all([
       getShopLimitsAndRate(shop),
@@ -869,6 +916,13 @@ router.post('/public/:slug/submit-chunked', authMiddleware, async (req: AuthRequ
     }
 
     const canonicalUrl = `/api/files/download/${encodeURIComponent(storedFilename)}`;
+    await registerStoredFile({
+      filename: storedFilename,
+      uploaderUserId: req.userId!,
+      shopId: shop.id,
+      isRelayTemp: false,
+    });
+
     const jobPayload = await createAndBroadcastPrintJob({
       req,
       shop,

@@ -1,10 +1,17 @@
 import { Router, Request, Response, NextFunction } from 'express';
 import crypto from 'crypto';
+import bcrypt from 'bcryptjs';
 import jwt from 'jsonwebtoken';
 import { prisma, STANDARD_PLAN_PRICE_INR } from '../config/db';
 import { assertWholeInr } from '../services/razorpayAdapter';
 import { resolveEffectiveShopPlan } from './shop';
 import { activateShopPaymentTx, emitSubscriptionActivated } from './billing';
+import {
+  checkIpRateLimit,
+  clearIpFailures,
+  getClientIp,
+  recordIpFailure,
+} from '../utils/rateLimiter';
 
 const router = Router();
 const JWT_SECRET = process.env.JWT_SECRET || 'flashlink_x_jwt_secret_key_2026';
@@ -39,8 +46,18 @@ function requireAdmin(req: Request, res: Response, next: NextFunction): void {
   }
 }
 
-// POST /api/admin/login — Authenticate Admin using ADMIN_KEY
+// POST /api/admin/login — Authenticate Admin using ADMIN_KEY (with IP rate limiting: 5 tries -> 15 min lock)
 router.post('/login', (req: Request, res: Response): void => {
+  const clientIp = getClientIp(req);
+  const ipLimit = checkIpRateLimit('admin_login', clientIp);
+  if (ipLimit.blocked) {
+    res.status(429).json({
+      error: `Too many wrong admin key attempts from this IP. Try again in ${Math.ceil(ipLimit.retryAfterSeconds / 60)} minutes.`,
+      locked: true,
+    });
+    return;
+  }
+
   const { adminKey } = req.body as { adminKey?: string };
   if (!adminKey || !adminKey.trim()) {
     res.status(400).json({ error: 'Admin key is required' });
@@ -48,10 +65,17 @@ router.post('/login', (req: Request, res: Response): void => {
   }
 
   if (!constantTimeMatch(adminKey.trim(), getAdminKey())) {
-    res.status(401).json({ error: 'Invalid admin key' });
+    const fail = recordIpFailure('admin_login', clientIp);
+    res.status(fail.blocked ? 429 : 401).json({
+      error: fail.blocked
+        ? 'Too many failed admin attempts. Locked for 15 minutes.'
+        : 'Invalid admin key',
+      locked: fail.blocked,
+    });
     return;
   }
 
+  clearIpFailures('admin_login', clientIp);
   const token = jwt.sign({ role: 'admin' }, JWT_SECRET, { expiresIn: '12h' });
   res.json({ token, role: 'admin' });
 });
@@ -62,7 +86,7 @@ router.get('/overview', requireAdmin, async (_req: Request, res: Response) => {
     const todayStart = new Date();
     todayStart.setHours(0, 0, 0, 0);
 
-    const [standardPlan, shops, ledgerEntries, payments, coupons, totalJobsCount] = await Promise.all([
+    const [standardPlan, shops, ledgerEntries, payments, coupons, totalJobsCount, reports] = await Promise.all([
       prisma.plan.findUnique({ where: { code: 'standard' } }),
       prisma.shop.findMany({
         orderBy: { createdAt: 'desc' },
@@ -84,13 +108,31 @@ router.get('/overview', requireAdmin, async (_req: Request, res: Response) => {
         orderBy: { createdAt: 'desc' },
       }),
       prisma.printJob.count(),
+      prisma.report.findMany({
+        orderBy: { createdAt: 'desc' },
+        take: 100,
+      }),
     ]);
 
+    const userIdsToLoad = Array.from(
+      new Set([
+        ...shops.map((s) => s.ownerUserId),
+        ...reports.map((r) => r.reporterUserId),
+        ...reports.map((r) => r.targetUserId).filter((x): x is string => Boolean(x)),
+      ])
+    );
+
     const ownerUsers = await prisma.user.findMany({
-      where: { id: { in: shops.map((s) => s.ownerUserId) } },
-      select: { id: true, username: true },
+      where: { id: { in: userIdsToLoad } },
+      select: {
+        id: true,
+        username: true,
+        pinHash: true,
+        failedAuthAttempts: true,
+        lockedUntil: true,
+      },
     });
-    const ownerUsernameById = new Map(ownerUsers.map((u) => [u.id, u.username]));
+    const userById = new Map(ownerUsers.map((u) => [u.id, u]));
 
     const standardPriceInr = standardPlan?.priceInr ?? STANDARD_PLAN_PRICE_INR;
     const totalRevenueRows = await prisma.ledgerEntry.aggregate({
@@ -105,11 +147,15 @@ router.get('/overview', requireAdmin, async (_req: Request, res: Response) => {
       const effectivePlan = resolveEffectiveShopPlan(s);
       const effectivePriceInr =
         s.customPriceInr !== null && s.customPriceInr !== undefined ? s.customPriceInr : standardPriceInr;
+      const owner = userById.get(s.ownerUserId);
+      const isLocked = Boolean(owner?.lockedUntil && owner.lockedUntil.getTime() > Date.now());
       return {
         id: s.id,
         slug: s.slug,
         name: s.name,
-        ownerUsername: ownerUsernameById.get(s.ownerUserId) || 'owner',
+        ownerUsername: owner?.username || 'owner',
+        ownerHasPin: Boolean(owner?.pinHash),
+        ownerLockedUntil: isLocked && owner?.lockedUntil ? owner.lockedUntil.getTime() : null,
         planCode: effectivePlan,
         customPriceInr: s.customPriceInr,
         standardPriceInr,
@@ -170,6 +216,18 @@ router.get('/overview', requireAdmin, async (_req: Request, res: Response) => {
         description: l.description,
         recordedAt: l.createdAt.getTime(),
         createdAt: l.createdAt.getTime(),
+      })),
+      reports: reports.map((r) => ({
+        id: r.id,
+        reporterUserId: r.reporterUserId,
+        reporterUsername: userById.get(r.reporterUserId)?.username || 'user',
+        targetUserId: r.targetUserId,
+        targetUsername: r.targetUserId ? userById.get(r.targetUserId)?.username || 'user' : null,
+        chatId: r.chatId,
+        messageId: r.messageId,
+        reason: r.reason,
+        status: r.status,
+        createdAt: r.createdAt.getTime(),
       })),
     });
   } catch (err: any) {
@@ -306,6 +364,83 @@ router.post('/payments/:paymentId/approve', requireAdmin, async (req: Request, r
   } catch (err: any) {
     console.error('[Admin] Fallback approve error:', err);
     res.status(500).json({ error: err.message || 'Failed to approve pending UPI payment' });
+  }
+});
+
+// POST /api/admin/shops/:shopId/reset-pin — Admin resets shop owner 6-digit PIN AND signs out ALL devices + live sockets
+router.post('/shops/:shopId/reset-pin', requireAdmin, async (req: Request, res: Response): Promise<void> => {
+  try {
+    const shop = await prisma.shop.findUnique({ where: { id: req.params.shopId } });
+    if (!shop) {
+      res.status(404).json({ error: 'Shop not found' });
+      return;
+    }
+
+    const providedPin = req.body?.pin ? String(req.body.pin).trim() : '';
+    const newPin = providedPin || String(Math.floor(100000 + Math.random() * 900000));
+    if (!/^\d{6}$/.test(newPin)) {
+      res.status(400).json({ error: 'PIN must be exactly 6 digits.' });
+      return;
+    }
+
+    const pinHash = await bcrypt.hash(newPin, 10);
+
+    await prisma.$transaction(async (tx) => {
+      await tx.user.update({
+        where: { id: shop.ownerUserId },
+        data: {
+          pinHash,
+          failedAuthAttempts: 0,
+          lockedUntil: null,
+          isOnline: false,
+        },
+      });
+      await tx.device.deleteMany({
+        where: { userId: shop.ownerUserId },
+      });
+    });
+
+    // Terminate ALL live Socket.IO connections for this shop owner immediately
+    const io = req.app.get('io');
+    if (io) {
+      io.to(shop.ownerUserId).emit('force-logout', {
+        reason: 'Your shop PIN was reset by Admin. Please sign in again.',
+      });
+      try {
+        const sockets = await io.in(shop.ownerUserId).fetchSockets();
+        for (const s of sockets) {
+          s.disconnect(true);
+        }
+      } catch {}
+    }
+
+    res.json({
+      success: true,
+      shopId: shop.id,
+      tempPin: newPin,
+      signedOutAllDevices: true,
+    });
+  } catch (err: any) {
+    console.error('[Admin] Reset PIN error:', err);
+    res.status(500).json({ error: err.message || 'Failed to reset shop PIN' });
+  }
+});
+
+// POST /api/admin/reports/:id/resolve — Admin marks a group chat report resolved
+router.post('/reports/:id/resolve', requireAdmin, async (req: Request, res: Response): Promise<void> => {
+  try {
+    const existing = await prisma.report.findUnique({ where: { id: req.params.id } });
+    if (!existing) {
+      res.status(404).json({ error: 'Report not found' });
+      return;
+    }
+    const updated = await prisma.report.update({
+      where: { id: existing.id },
+      data: { status: existing.status === 'resolved' ? 'open' : 'resolved' },
+    });
+    res.json({ success: true, report: updated });
+  } catch {
+    res.status(500).json({ error: 'Failed to update report' });
   }
 });
 

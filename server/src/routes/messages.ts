@@ -3,7 +3,7 @@ import { prisma } from '../config/db';
 import { authMiddleware, AuthRequest } from '../middleware/auth';
 import { getRoomMeta } from '../utils/roomMeta';
 import { decodeMessageContent, encodeMessageContent } from '../utils/messageCodec';
-import { deleteStoredFileIfUnreferenced } from '../utils/fileStorage';
+import { deleteStoredFileIfUnreferenced, extractStoredFilenameFromUrl } from '../utils/fileStorage';
 
 const router = Router();
 
@@ -259,6 +259,34 @@ router.post('/send', authMiddleware, async (req: AuthRequest, res: Response): Pr
 
     const cleanContent = String(content).trim();
     const expiresAt = ttl && Number(ttl) > 0 ? Date.now() + Number(ttl) * 1000 : undefined;
+
+    // Prevent message trick: sender cannot attach someone else's stored file name/URL or a print shop file
+    if (typeof fileUrl === 'string' && fileUrl.trim() && !fileUrl.trim().startsWith('p2p://')) {
+      const storedFilename = extractStoredFilenameFromUrl(fileUrl.trim());
+      if (!storedFilename) {
+        res.status(403).json({ error: 'Invalid or unauthorized file reference.' });
+        return;
+      }
+      const storedFile = await prisma.storedFile.findUnique({ where: { filename: storedFilename } });
+      if (!storedFile || storedFile.uploaderUserId !== userId) {
+        res.status(403).json({ error: 'You cannot attach another user’s file to a message.' });
+        return;
+      }
+      if (storedFile.shopId) {
+        res.status(403).json({ error: 'Print shop files cannot be sent inside chat rooms.' });
+        return;
+      }
+      if (storedFile.chatId && storedFile.chatId !== chat.id) {
+        res.status(403).json({ error: 'This file is already bound to another conversation.' });
+        return;
+      }
+      if (!storedFile.chatId) {
+        await prisma.storedFile.update({
+          where: { id: storedFile.id },
+          data: { chatId: chat.id },
+        });
+      }
+    }
 
     // Helper to deliver message over Socket.IO with strict Drop-Box isolation
     const emitRealTimeMessage = (msgPayload: any) => {

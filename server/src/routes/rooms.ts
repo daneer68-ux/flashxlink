@@ -410,4 +410,114 @@ router.post('/regenerate-code', authMiddleware, async (req: AuthRequest, res: Re
   }
 });
 
+// REST Route: Group creator removes a member from group chat
+router.post('/:chatId/remove-member', authMiddleware, async (req: AuthRequest, res: Response): Promise<void> => {
+  try {
+    const userId = req.userId!;
+    const { chatId } = req.params;
+    const { targetUserId } = req.body as { targetUserId?: string };
+
+    if (!targetUserId) {
+      res.status(400).json({ error: 'targetUserId is required' });
+      return;
+    }
+    if (targetUserId === userId) {
+      res.status(400).json({ error: 'Group creator cannot remove themselves.' });
+      return;
+    }
+
+    const meta = await getRoomMeta(String(chatId));
+    if (!meta || meta.mode !== 'group') {
+      res.status(404).json({ error: 'Group chat not found' });
+      return;
+    }
+    if (meta.ownerId !== userId) {
+      res.status(403).json({ error: 'Only the group creator can remove a member.' });
+      return;
+    }
+
+    const chat = await prisma.chat.findUnique({ where: { id: String(chatId) } });
+    if (!chat) {
+      res.status(404).json({ error: 'Chat not found' });
+      return;
+    }
+
+    const nextParticipants = chat.participants
+      .split(',')
+      .filter((id) => id && id !== targetUserId);
+
+    await prisma.chat.update({
+      where: { id: chat.id },
+      data: { participants: nextParticipants.join(',') },
+    });
+
+    const io = req.app.get('io');
+    if (io) {
+      io.to(targetUserId).emit('removed-from-room', {
+        chatId: chat.id,
+        roomName: meta.name,
+      });
+      try {
+        io.in(targetUserId).socketsLeave(chat.id);
+      } catch {}
+      io.to(chat.id).emit('room-updated', { chatId: chat.id });
+    }
+
+    res.json({ success: true, removedUserId: targetUserId });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message || 'Failed to remove group member' });
+  }
+});
+
+// REST Route: Report a member or message inside a group/chat room so /admin can review it
+router.post('/:chatId/report', authMiddleware, async (req: AuthRequest, res: Response): Promise<void> => {
+  try {
+    const userId = req.userId!;
+    const { chatId } = req.params;
+    const { targetUserId, messageId, reason } = req.body as {
+      targetUserId?: string;
+      messageId?: string;
+      reason?: string;
+    };
+
+    const chat = await prisma.chat.findUnique({ where: { id: String(chatId) } });
+    if (!chat) {
+      res.status(404).json({ error: 'Chat room not found' });
+      return;
+    }
+
+    const participants = chat.participants.split(',').filter(Boolean);
+    if (!participants.includes(userId)) {
+      res.status(403).json({ error: 'You are not a member of this room.' });
+      return;
+    }
+
+    const cleanReason = typeof reason === 'string' && reason.trim() ? reason.trim().slice(0, 300) : 'Abusive or unwanted content';
+
+    const report = await prisma.report.create({
+      data: {
+        reporterUserId: userId,
+        targetUserId: targetUserId || null,
+        chatId: chat.id,
+        messageId: messageId || null,
+        reason: cleanReason,
+      },
+    });
+
+    const io = req.app.get('io');
+    if (io) {
+      io.emit('admin-report-created', {
+        id: report.id,
+        chatId: report.chatId,
+        reason: report.reason,
+        createdAt: report.createdAt.getTime(),
+      });
+    }
+
+    res.json({ success: true, report });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message || 'Failed to submit report' });
+  }
+});
+
 export default router;

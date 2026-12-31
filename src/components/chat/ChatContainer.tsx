@@ -920,21 +920,43 @@ export const ChatContainer: React.FC = () => {
 
                               {resolvedDownloadUrl && (
                                 <div className="flex items-center gap-2 pt-1 border-t border-white/10">
-                                  <a
-                                    href={resolvedDownloadUrl}
-                                    download={msg.fileName || true}
+                                  <button
+                                    type="button"
+                                    onClick={async () => {
+                                      try {
+                                        const href = isP2pFile
+                                          ? resolvedDownloadUrl
+                                          : await apiService.getAuthorizedDownloadUrl(msg.fileUrl!, false);
+                                        const a = document.createElement('a');
+                                        a.href = href;
+                                        if (msg.fileName) a.download = msg.fileName;
+                                        document.body.appendChild(a);
+                                        a.click();
+                                        document.body.removeChild(a);
+                                      } catch (err: any) {
+                                        addToast({ type: 'error', title: 'Download Failed', description: err?.message });
+                                      }
+                                    }}
                                     className="flex-1 py-1.5 px-2.5 rounded-xl bg-white/15 hover:bg-white/25 text-[11px] font-semibold text-white flex items-center justify-center gap-1.5 transition-all"
                                   >
                                     <Download size={13} /> Download
-                                  </a>
-                                  <a
-                                    href={isP2pFile ? resolvedDownloadUrl : `${resolvedDownloadUrl}?inline=1`}
-                                    target="_blank"
-                                    rel="noopener noreferrer"
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={async () => {
+                                      try {
+                                        const href = isP2pFile
+                                          ? resolvedDownloadUrl
+                                          : await apiService.getAuthorizedDownloadUrl(msg.fileUrl!, true);
+                                        window.open(href, '_blank', 'noopener,noreferrer');
+                                      } catch (err: any) {
+                                        addToast({ type: 'error', title: 'Open Failed', description: err?.message });
+                                      }
+                                    }}
                                     className="flex-1 py-1.5 px-2.5 rounded-xl bg-[#FF7A00]/80 hover:bg-[#FF7A00] text-[11px] font-semibold text-white flex items-center justify-center gap-1.5 transition-all"
                                   >
                                     <ExternalLink size={13} /> Open / Print
-                                  </a>
+                                  </button>
                                 </div>
                               )}
                             </div>
@@ -1112,14 +1134,29 @@ export const ChatContainer: React.FC = () => {
                                 Saved to Disk ✓
                               </span>
                             )}
-                            {t.status === 'completed' && !t.savedToDisk && readyUrl && (
-                              <a
-                                href={readyUrl}
-                                download={t.fileName}
+                            {t.status === 'completed' && !t.savedToDisk && (t.blobUrl || t.fileUrl) && (
+                              <button
+                                type="button"
+                                onClick={async () => {
+                                  try {
+                                    const href =
+                                      t.blobUrl ||
+                                      (t.fileUrl ? await apiService.getAuthorizedDownloadUrl(t.fileUrl, false) : '');
+                                    if (!href) return;
+                                    const a = document.createElement('a');
+                                    a.href = href;
+                                    a.download = t.fileName;
+                                    document.body.appendChild(a);
+                                    a.click();
+                                    document.body.removeChild(a);
+                                  } catch (err: any) {
+                                    addToast({ type: 'error', title: 'Download Failed', description: err?.message });
+                                  }
+                                }}
                                 className="px-2 py-0.5 rounded bg-emerald-500/20 text-emerald-300 hover:bg-emerald-500/30 font-semibold"
                               >
                                 Download
-                              </a>
+                              </button>
                             )}
                           </div>
                         </div>

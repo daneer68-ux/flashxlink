@@ -519,23 +519,41 @@ export const ShopDashboardView: React.FC = () => {
         </div>
 
         <div className="flex flex-wrap items-center gap-1.5 shrink-0">
-          <a
-            href={`${fileHref}?inline=1`}
-            target="_blank"
-            rel="noreferrer"
+          <button
+            type="button"
+            onClick={async () => {
+              try {
+                const url = await apiService.getAuthorizedDownloadUrl(job.fileUrl, true);
+                window.open(url, '_blank', 'noopener,noreferrer');
+              } catch (err: any) {
+                addToast({ type: 'error', title: 'Open Failed', description: err?.message });
+              }
+            }}
             className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-white/10 hover:bg-white/15 text-[11px] font-medium text-white transition-colors"
           >
             <ExternalLink size={12} />
             Open
-          </a>
-          <a
-            href={fileHref}
-            download={job.fileName}
+          </button>
+          <button
+            type="button"
+            onClick={async () => {
+              try {
+                const url = await apiService.getAuthorizedDownloadUrl(job.fileUrl, false);
+                const a = document.createElement('a');
+                a.href = url;
+                a.download = job.fileName;
+                document.body.appendChild(a);
+                a.click();
+                document.body.removeChild(a);
+              } catch (err: any) {
+                addToast({ type: 'error', title: 'Download Failed', description: err?.message });
+              }
+            }}
             className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-white/10 hover:bg-white/15 text-[11px] font-medium text-white transition-colors"
           >
             <Download size={12} />
             Download
-          </a>
+          </button>
           {job.status !== 'printing' && job.status !== 'printed' && (
             <Button
               size="sm"

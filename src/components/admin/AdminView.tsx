@@ -34,6 +34,8 @@ interface AdminOverviewResponse {
     name: string;
     slug: string;
     ownerUsername: string;
+    ownerHasPin?: boolean;
+    ownerLockedUntil?: number | null;
     planCode: string;
     standardPriceInr: number;
     customPriceInr: number | null;
@@ -75,6 +77,18 @@ interface AdminOverviewResponse {
     webhookEventId: string | null;
     recordedAt: number;
   }>;
+  reports?: Array<{
+    id: string;
+    reporterUserId: string;
+    reporterUsername: string;
+    targetUserId: string | null;
+    targetUsername: string | null;
+    chatId: string;
+    messageId: string | null;
+    reason: string;
+    status: string;
+    createdAt: number;
+  }>;
 }
 
 const ADMIN_TOKEN_KEY = 'flashlink_admin_session_token';
@@ -98,6 +112,8 @@ export const AdminView: React.FC = () => {
   const [newCouponDiscount, setNewCouponDiscount] = useState('');
   const [creatingCoupon, setCreatingCoupon] = useState(false);
   const [approvingPaymentId, setApprovingPaymentId] = useState<string | null>(null);
+  const [resettingPinShopId, setResettingPinShopId] = useState<string | null>(null);
+  const [resetPinResult, setResetPinResult] = useState<{ shopName: string; tempPin: string } | null>(null);
 
   const loadOverview = useCallback(async (tokenToUse: string) => {
     if (!tokenToUse) return;
@@ -134,8 +150,10 @@ export const AdminView: React.FC = () => {
       loadOverview(adminToken);
     };
     socket.on('admin-revenue-updated', handleRevenueUpdate);
+    socket.on('admin-report-created', handleRevenueUpdate);
     return () => {
       socket.off('admin-revenue-updated', handleRevenueUpdate);
+      socket.off('admin-report-created', handleRevenueUpdate);
     };
   }, [socket, adminToken, loadOverview]);
 
@@ -270,6 +288,43 @@ export const AdminView: React.FC = () => {
       });
     } finally {
       setApprovingPaymentId(null);
+    }
+  };
+
+  const handleResetShopPin = async (shopId: string, shopName: string) => {
+    if (!adminToken) return;
+    setResettingPinShopId(shopId);
+    try {
+      const res = await apiService.post<{ success: boolean; tempPin: string }>(
+        `/admin/shops/${encodeURIComponent(shopId)}/reset-pin`,
+        {},
+        adminToken
+      );
+      setResetPinResult({ shopName, tempPin: res.tempPin });
+      addToast({
+        type: 'success',
+        title: `PIN Reset for ${shopName}`,
+        description: `New 6-digit PIN: ${res.tempPin} (All owner devices signed out)`,
+      });
+      loadOverview(adminToken);
+    } catch (err: any) {
+      addToast({
+        type: 'error',
+        title: 'PIN Reset Failed',
+        description: err?.message || 'Could not reset owner PIN.',
+      });
+    } finally {
+      setResettingPinShopId(null);
+    }
+  };
+
+  const handleResolveReport = async (reportId: string) => {
+    if (!adminToken) return;
+    try {
+      await apiService.post(`/admin/reports/${encodeURIComponent(reportId)}/resolve`, {}, adminToken);
+      loadOverview(adminToken);
+    } catch (err: any) {
+      addToast({ type: 'error', title: 'Update failed', description: err?.message });
     }
   };
 
@@ -443,10 +498,26 @@ export const AdminView: React.FC = () => {
               <div className="flex items-center justify-between">
                 <h2 className="text-base font-bold text-white flex items-center gap-2">
                   <Store size={17} className="text-[#FF7A00]" />
-                  Print Shops & Custom Pricing
+                  Print Shops, PIN & Custom Pricing
                 </h2>
-                <span className="text-xs text-slate-400">Only you can edit custom ₹ prices</span>
+                <span className="text-xs text-slate-400">Owner-only pricing & PIN reset</span>
               </div>
+
+              {resetPinResult && (
+                <div className="rounded-xl bg-amber-500/15 border border-amber-500/30 px-3.5 py-2.5 text-xs text-amber-200 flex items-center justify-between gap-2">
+                  <span>
+                    Temporary 6-digit PIN for <strong>{resetPinResult.shopName}</strong>:{' '}
+                    <strong>{resetPinResult.tempPin}</strong> (all devices signed out)
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setResetPinResult(null)}
+                    className="text-amber-300 underline text-[11px]"
+                  >
+                    Dismiss
+                  </button>
+                </div>
+              )}
 
               {overview.shops.length === 0 ? (
                 <p className="text-xs text-slate-400 py-4">No print shops registered yet.</p>
@@ -477,11 +548,20 @@ export const AdminView: React.FC = () => {
                           {s.customPriceInr !== null && (
                             <span className="text-amber-300 ml-1.5">(Custom Override)</span>
                           )}{' '}
-                          • Jobs: {s.totalJobsCount}
+                          • Jobs: {s.totalJobsCount}{' '}
+                          • PIN: {s.ownerLockedUntil ? 'Locked 15m' : s.ownerHasPin ? 'Set' : 'Missing'}
                         </div>
                       </div>
 
                       <div className="flex flex-wrap items-center gap-2">
+                        <Button
+                          size="sm"
+                          variant="secondary"
+                          disabled={resettingPinShopId === s.id}
+                          onClick={() => handleResetShopPin(s.id, s.name)}
+                        >
+                          {resettingPinShopId === s.id ? 'Resetting...' : 'Reset PIN'}
+                        </Button>
                         <input
                           type="number"
                           min={0}
@@ -614,6 +694,41 @@ export const AdminView: React.FC = () => {
                 )}
               </GlassCard>
             </div>
+
+            {/* Group Chat Moderation Reports */}
+            {overview.reports && overview.reports.length > 0 && (
+              <GlassCard className="p-5 space-y-3">
+                <div className="flex items-center justify-between">
+                  <h2 className="text-base font-bold text-white">Group Chat Reports</h2>
+                  <span className="text-xs text-slate-400">{overview.reports.length} total</span>
+                </div>
+                <div className="space-y-2">
+                  {overview.reports.map((r) => (
+                    <div
+                      key={r.id}
+                      className="rounded-xl bg-black/30 border border-white/10 px-3.5 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs"
+                    >
+                      <div className="min-w-0">
+                        <div className="font-semibold text-white">
+                          Reported {r.targetUsername ? `@${r.targetUsername}` : 'member'} • by @{r.reporterUsername}
+                        </div>
+                        <div className="text-slate-300 mt-0.5">{r.reason}</div>
+                        <div className="text-[10px] text-slate-500 mt-0.5">
+                          {new Date(r.createdAt).toLocaleString('en-IN')} • Status: {r.status}
+                        </div>
+                      </div>
+                      <Button
+                        size="sm"
+                        variant={r.status === 'resolved' ? 'ghost' : 'secondary'}
+                        onClick={() => handleResolveReport(r.id)}
+                      >
+                        {r.status === 'resolved' ? 'Reopen' : 'Mark Resolved'}
+                      </Button>
+                    </div>
+                  ))}
+                </div>
+              </GlassCard>
+            )}
           </>
         )}
       </div>

@@ -235,6 +235,19 @@ class ApiService {
     return url.startsWith('/') ? `${originBase}${url}` : `${originBase}/${url}`;
   }
 
+  /** Requests a fresh 5-minute single-file, single-user signed download URL (never includes login JWT). */
+  public async getAuthorizedDownloadUrl(fileUrl: string, inline = false): Promise<string> {
+    if (!fileUrl || fileUrl.startsWith('blob:') || fileUrl.startsWith('p2p://')) {
+      return fileUrl;
+    }
+    const res = await this.post<{ downloadUrl: string; inlineUrl: string }>('/files/download-ticket', {
+      fileUrl,
+    });
+    const relPath = inline ? res.inlineUrl : res.downloadUrl;
+    const originBase = this.baseUrl.replace(/\/api\/?$/, '');
+    return relPath.startsWith('/') ? `${originBase}${relPath}` : `${originBase}/${relPath}`;
+  }
+
   // Upload file via Multer Multipart Form Data
   public async uploadFile(
     file: File,

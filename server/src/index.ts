@@ -115,10 +115,21 @@ if (shouldServeClient) {
 io.on('connection', (socket) => {
   console.log(`[Socket] Connected: ${socket.id}`);
 
-  // Device registration / identify online status
+  // Device registration / identify online status (verifies device was not revoked)
   socket.on('device-register', async (data: { userId: string; deviceId?: string }) => {
     try {
       if (!data.userId) return;
+
+      if (data.deviceId) {
+        const activeDevice = await prisma.device.findFirst({
+          where: { id: data.deviceId, userId: data.userId },
+        });
+        if (!activeDevice) {
+          socket.emit('force-logout', { reason: 'Session expired or revoked' });
+          socket.disconnect(true);
+          return;
+        }
+      }
 
       socket.join(data.userId); // Join room for user's personal ID
       if (data.deviceId) {

@@ -1,11 +1,22 @@
 import { Router, Response } from 'express';
 import multer from 'multer';
 import crypto from 'crypto';
+import jwt from 'jsonwebtoken';
 import path from 'path';
 import fs from 'fs';
 import { prisma } from '../config/db';
 import { authMiddleware, AuthRequest } from '../middleware/auth';
-import { ensureUploadsDir, UPLOADS_DIR } from '../utils/fileStorage';
+import {
+  canUserAccessFile,
+  createScopedDownloadToken,
+  ensureUploadsDir,
+  extractStoredFilenameFromUrl,
+  registerStoredFile,
+  UPLOADS_DIR,
+  verifyScopedDownloadToken,
+} from '../utils/fileStorage';
+
+const JWT_SECRET = process.env.JWT_SECRET || 'flashlink_x_jwt_secret_key_2026';
 
 const router = Router();
 
@@ -273,6 +284,12 @@ router.post('/chunked/:uploadId/complete', authMiddleware, async (req: AuthReque
         })
       : null;
 
+    await registerStoredFile({
+      filename: session.finalFilename,
+      uploaderUserId: req.userId!,
+      isRelayTemp: session.isRelayTemp,
+    });
+
     const fileUrl = `/api/files/download/${encodeURIComponent(session.finalFilename)}`;
     res.json({
       success: true,
@@ -322,6 +339,11 @@ router.post('/upload', authMiddleware, upload.single('file'), async (req: AuthRe
       },
     });
 
+    await registerStoredFile({
+      filename: file.filename,
+      uploaderUserId: req.userId!,
+    });
+
     const fileUrl = `/api/files/download/${encodeURIComponent(file.filename)}`;
     res.json({
       success: true,
@@ -336,9 +358,90 @@ router.post('/upload', authMiddleware, upload.single('file'), async (req: AuthRe
   }
 });
 
-// REST Route: HTTP Range streaming download (temporary relay files auto-delete right after full download)
-router.get('/download/:filename', (req, res) => {
+// REST Route: Issue a 5-minute scoped single-file, single-user download ticket (never puts login JWT in URL)
+router.post('/download-ticket', authMiddleware, async (req: AuthRequest, res: Response): Promise<void> => {
+  try {
+    const rawTarget = String(req.body?.fileUrl || req.body?.filename || '').trim();
+    const filename = extractStoredFilenameFromUrl(rawTarget) || (rawTarget ? path.basename(rawTarget) : null);
+    if (!filename) {
+      res.status(400).json({ error: 'File reference is required.' });
+      return;
+    }
+
+    const allowed = await canUserAccessFile(req.userId!, filename);
+    if (!allowed) {
+      res.status(403).json({ error: 'Access denied to this file.' });
+      return;
+    }
+
+    const { token, expiresAt } = createScopedDownloadToken({
+      userId: req.userId!,
+      filename,
+      expiresInSeconds: 300,
+    });
+    const basePath = `/api/files/download/${encodeURIComponent(filename)}`;
+    res.json({
+      ticket: token,
+      downloadUrl: `${basePath}?dl=${encodeURIComponent(token)}`,
+      inlineUrl: `${basePath}?dl=${encodeURIComponent(token)}&inline=1`,
+      expiresAt,
+      expiresInSeconds: 300,
+    });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message || 'Failed to issue download ticket' });
+  }
+});
+
+// REST Route: Authorized HTTP Range streaming download (accepts 5-min ?dl ticket OR Authorization header; rejects URL login JWTs & unowned files)
+router.get('/download/:filename', async (req, res): Promise<void> => {
   const filename = path.basename(req.params.filename);
+
+  // Reject attempts to put login JWT in query parameters
+  if (req.query.token) {
+    res.status(401).json({ error: 'Login tokens are not permitted in download URLs. Use a scoped download ticket.' });
+    return;
+  }
+
+  const dlTicket = typeof req.query.dl === 'string' ? req.query.dl.trim() : '';
+  const authHeader = req.headers.authorization;
+
+  if (dlTicket) {
+    const check = await verifyScopedDownloadToken(dlTicket, filename);
+    if (!check.valid) {
+      res.status(check.status).json({ error: check.reason || 'Forbidden' });
+      return;
+    }
+  } else if (authHeader && authHeader.startsWith('Bearer ')) {
+    const rawJwt = authHeader.slice(7).trim();
+    try {
+      const decoded = jwt.verify(rawJwt, JWT_SECRET) as { userId?: string; deviceId?: string };
+      if (!decoded.userId) {
+        res.status(401).json({ error: 'Invalid authentication token' });
+        return;
+      }
+      if (decoded.deviceId) {
+        const device = await prisma.device.findFirst({
+          where: { id: decoded.deviceId, userId: decoded.userId },
+        });
+        if (!device) {
+          res.status(401).json({ error: 'Device session revoked' });
+          return;
+        }
+      }
+      const allowed = await canUserAccessFile(decoded.userId, filename);
+      if (!allowed) {
+        res.status(403).json({ error: 'Access denied to this file.' });
+        return;
+      }
+    } catch {
+      res.status(401).json({ error: 'Invalid authentication token' });
+      return;
+    }
+  } else {
+    res.status(401).json({ error: 'Authentication or scoped download ticket required.' });
+    return;
+  }
+
   const filePath = path.join(UPLOADS_DIR, filename);
 
   if (!filePath.startsWith(UPLOADS_DIR) || !fs.existsSync(filePath)) {
@@ -357,6 +460,7 @@ router.get('/download/:filename', (req, res) => {
 
   const cleanupRelayIfCompleted = (sentThroughEnd: boolean) => {
     if (!isRelayTemp || isInline || !sentThroughEnd) return;
+    prisma.storedFile.deleteMany({ where: { filename } }).catch(() => {});
     fs.promises.unlink(filePath).catch(() => {});
   };
 

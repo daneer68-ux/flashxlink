@@ -8,6 +8,9 @@ export interface UserProfile {
   isOnline: boolean;
   lastSeen: number;
   createdAt: number;
+  hasPin?: boolean;
+  hasPassword?: boolean;
+  hasShop?: boolean;
 }
 
 export type MessageType = 'text' | 'file' | 'clipboard';
@@ -126,6 +129,7 @@ export interface PrintShopProfile {
   subscriptionStatus: 'active' | 'expired';
   subscriptionExpiresAt: number | null;
   todayFileCount: number;
+  requiresPinSetup?: boolean;
   createdAt: number;
 }
 

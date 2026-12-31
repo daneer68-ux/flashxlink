@@ -8,17 +8,20 @@ generator client {
 }
 
 model User {
-  id           String    @id @default(uuid())
-  flashId      String    @unique // e.g. @Flash-72AXQ
-  username     String    @unique
-  displayName  String
-  passwordHash String?   // Optional account login
-  isOnline     Boolean   @default(false)
-  lastSeen     DateTime  @default(now())
-  createdAt    DateTime  @default(now())
-  devices      Device[]
-  pairingsSent Pairing[] @relation("PairingSender")
-  pairingsRecv Pairing[] @relation("PairingReceiver")
+  id                 String    @id @default(uuid())
+  flashId            String    @unique // e.g. @Flash-72AXQ
+  username           String    @unique
+  displayName        String
+  passwordHash       String?   // Optional password for Chat accounts
+  pinHash            String?   @map("pin_hash") // Required hashed 6-digit PIN for Print Shop owners
+  failedAuthAttempts Int       @default(0) @map("failed_auth_attempts")
+  lockedUntil        DateTime? @map("locked_until")
+  isOnline           Boolean   @default(false)
+  lastSeen           DateTime  @default(now())
+  createdAt          DateTime  @default(now())
+  devices            Device[]
+  pairingsSent       Pairing[] @relation("PairingSender")
+  pairingsRecv       Pairing[] @relation("PairingReceiver")
 }
 
 model Device {
@@ -30,6 +33,7 @@ model Device {
   platform    String         // windows | mac | linux | android | ios
   ipAddress   String?
   socketId    String?
+  isTrusted   Boolean        @default(true) @map("is_trusted")
   isOnline    Boolean        @default(false)
   lastSyncAt  DateTime       @default(now())
   createdAt   DateTime       @default(now())
@@ -174,4 +178,25 @@ model WebhookEvent {
   razorpayOrderId   String?  @map("razorpay_order_id")
   razorpayPaymentId String?  @map("razorpay_payment_id")
   processedAt       DateTime @default(now()) @map("processed_at")
+}
+
+model Report {
+  id             String   @id @default(uuid())
+  reporterUserId String   @map("reporter_user_id")
+  targetUserId   String?  @map("target_user_id")
+  chatId         String   @map("chat_id")
+  messageId      String?  @map("message_id")
+  reason         String
+  status         String   @default("open") // open | resolved
+  createdAt      DateTime @default(now())
+}
+
+model StoredFile {
+  id             String   @id @default(uuid())
+  filename       String   @unique
+  uploaderUserId String   @map("uploader_user_id")
+  shopId         String?  @map("shop_id")
+  chatId         String?  @map("chat_id")
+  isRelayTemp    Boolean  @default(false) @map("is_relay_temp")
+  createdAt      DateTime @default(now())
 }

@@ -8,7 +8,19 @@ interface AuthContextType {
   currentDevice: LinkedDevice | null;
   loading: boolean;
   checkUsernameAvailability: (username: string) => Promise<{ available: boolean; message?: string }>;
-  setupUsername: (username: string, deviceName?: string) => Promise<UserProfile>;
+  setupUsername: (
+    username: string,
+    deviceName?: string,
+    options?: { accountType?: 'shop' | 'chat'; pin?: string; password?: string }
+  ) => Promise<UserProfile>;
+  loginWithCredentials: (params: {
+    username: string;
+    pin?: string;
+    password?: string;
+  }) => Promise<UserProfile>;
+  setOwnerPin: (params: { currentPin?: string; newPin: string }) => Promise<UserProfile>;
+  setChatPassword: (params: { currentPassword?: string; newPassword: string }) => Promise<UserProfile>;
+  removeTrustedDevice: (deviceId: string) => Promise<void>;
   updateUsername: (username: string) => Promise<UserProfile>;
   autoAssignGuest: (deviceName?: string) => Promise<UserProfile>;
   signOut: () => Promise<void>;
@@ -55,6 +67,16 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       socketClient.emit('device-register', { userId: user.id, deviceId: device?.id });
     });
 
+    socketClient.on('force-logout', () => {
+      apiService.setToken(null);
+      setCurrentUser(null);
+      setCurrentDevice(null);
+      setLinkedDevices([]);
+      try { socketClient.disconnect(); } catch {}
+      socketRef.current = null;
+      setSocket(null);
+    });
+
     socketRef.current = socketClient;
     setSocket(socketClient);
     return socketClient;
@@ -88,6 +110,16 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     socketClient.on('reconnect', () => {
       console.log(`[Socket] Reconnected! ID: ${socketClient.id}`);
       socketClient.emit('device-register', { userId: targetUser.id, deviceId: targetDevice?.id });
+    });
+
+    socketClient.on('force-logout', () => {
+      apiService.setToken(null);
+      setCurrentUser(null);
+      setCurrentDevice(null);
+      setLinkedDevices([]);
+      try { socketClient.disconnect(); } catch {}
+      socketRef.current = null;
+      setSocket(null);
     });
 
     socketRef.current = socketClient;
@@ -149,6 +181,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       isOnline: true,
       lastSeen: Date.now(),
       createdAt: new Date(data.user.createdAt).getTime(),
+      hasPin: Boolean(data.user.hasPin),
+      hasPassword: Boolean(data.user.hasPassword),
+      hasShop: Boolean(data.user.hasShop),
     };
 
     const device: LinkedDevice = {
@@ -184,18 +219,33 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
   };
 
-  const setupUsername = async (username: string, deviceName?: string): Promise<UserProfile> => {
+  const detectClientDeviceInfo = () => {
+    const isMobile = typeof navigator !== 'undefined' && /Mobi|Android|iPhone|iPad/i.test(navigator.userAgent);
+    const isIOS = typeof navigator !== 'undefined' && /iPhone|iPad/i.test(navigator.userAgent);
+    const isAndroid = typeof navigator !== 'undefined' && /Android/i.test(navigator.userAgent);
+    return {
+      deviceName: isMobile ? 'Mobile Browser' : 'Desktop Browser',
+      deviceType: isMobile ? 'phone' : 'laptop',
+      platform: isIOS ? 'ios' : isAndroid ? 'android' : 'windows',
+    };
+  };
+
+  const setupUsername = async (
+    username: string,
+    deviceName?: string,
+    options?: { accountType?: 'shop' | 'chat'; pin?: string; password?: string }
+  ): Promise<UserProfile> => {
     setLoading(true);
     try {
-      const isMobile = typeof navigator !== 'undefined' && /Mobi|Android|iPhone|iPad/i.test(navigator.userAgent);
-      const isIOS = typeof navigator !== 'undefined' && /iPhone|iPad/i.test(navigator.userAgent);
-      const isAndroid = typeof navigator !== 'undefined' && /Android/i.test(navigator.userAgent);
-
+      const devInfo = detectClientDeviceInfo();
       const data = await apiService.post<{ token: string; user: any; device: any }>('/auth/join', {
         username: username.trim(),
-        deviceName: deviceName || (isMobile ? 'Mobile Device' : 'Desktop Browser'),
-        deviceType: isMobile ? 'phone' : 'laptop',
-        platform: isIOS ? 'ios' : isAndroid ? 'android' : 'windows',
+        deviceName: deviceName || devInfo.deviceName,
+        deviceType: devInfo.deviceType,
+        platform: devInfo.platform,
+        accountType: options?.accountType,
+        pin: options?.pin,
+        password: options?.password,
       });
 
       handleAuthSuccess(data);
@@ -208,6 +258,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         isOnline: true,
         lastSeen: Date.now(),
         createdAt: new Date(data.user.createdAt).getTime(),
+        hasPin: Boolean(data.user.hasPin),
+        hasPassword: Boolean(data.user.hasPassword),
+        hasShop: Boolean(data.user.hasShop),
       };
     } catch (err) {
       apiService.setToken(null);
@@ -215,6 +268,69 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     } finally {
       setLoading(false);
     }
+  };
+
+  const loginWithCredentials = async (params: {
+    username: string;
+    pin?: string;
+    password?: string;
+  }): Promise<UserProfile> => {
+    setLoading(true);
+    try {
+      const devInfo = detectClientDeviceInfo();
+      const data = await apiService.post<{ token: string; user: any; device: any }>('/auth/login', {
+        username: params.username.trim(),
+        pin: params.pin,
+        password: params.password,
+        ...devInfo,
+      });
+
+      handleAuthSuccess(data);
+      return {
+        id: data.user.id,
+        flashId: data.user.flashId || `@${data.user.username}`,
+        username: data.user.username,
+        displayName: data.user.displayName || data.user.username,
+        isOnline: true,
+        lastSeen: Date.now(),
+        createdAt: new Date(data.user.createdAt).getTime(),
+        hasPin: Boolean(data.user.hasPin),
+        hasPassword: Boolean(data.user.hasPassword),
+        hasShop: Boolean(data.user.hasShop),
+      };
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const setOwnerPin = async (params: { currentPin?: string; newPin: string }): Promise<UserProfile> => {
+    const res = await apiService.post<{ success: boolean; user: UserProfile }>('/auth/set-pin', params);
+    if (res.user) {
+      setCurrentUser(res.user);
+      return res.user;
+    }
+    throw new Error('Failed to save PIN');
+  };
+
+  const setChatPassword = async (params: {
+    currentPassword?: string;
+    newPassword: string;
+  }): Promise<UserProfile> => {
+    const res = await apiService.post<{ success: boolean; user: UserProfile }>('/auth/set-password', params);
+    if (res.user) {
+      setCurrentUser(res.user);
+      return res.user;
+    }
+    throw new Error('Failed to save password');
+  };
+
+  const removeTrustedDevice = async (deviceId: string): Promise<void> => {
+    await apiService.delete(`/devices/${encodeURIComponent(deviceId)}`);
+    if (currentDevice && currentDevice.id === deviceId) {
+      await signOut();
+      return;
+    }
+    await refreshLinkedDevices();
   };
 
   const autoAssignGuest = async (deviceName?: string): Promise<UserProfile> => {
@@ -262,6 +378,11 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   };
 
   const signOut = async () => {
+    try {
+      if (apiService.getToken()) {
+        await apiService.post('/auth/logout', {}).catch(() => {});
+      }
+    } catch {}
     if (socketRef.current) {
       socketRef.current.disconnect();
       socketRef.current = null;
@@ -281,6 +402,10 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         loading,
         checkUsernameAvailability,
         setupUsername,
+        loginWithCredentials,
+        setOwnerPin,
+        setChatPassword,
+        removeTrustedDevice,
         updateUsername,
         autoAssignGuest,
         signOut,

@@ -26,6 +26,9 @@ export async function ensureDatabaseSchema(): Promise<void> {
       "username" TEXT NOT NULL UNIQUE,
       "displayName" TEXT NOT NULL,
       "passwordHash" TEXT,
+      "pin_hash" TEXT,
+      "failed_auth_attempts" INTEGER NOT NULL DEFAULT 0,
+      "locked_until" DATETIME,
       "isOnline" INTEGER NOT NULL DEFAULT 0,
       "lastSeen" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
       "createdAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
@@ -38,6 +41,7 @@ export async function ensureDatabaseSchema(): Promise<void> {
       "platform" TEXT NOT NULL,
       "ipAddress" TEXT,
       "socketId" TEXT,
+      "is_trusted" INTEGER NOT NULL DEFAULT 1,
       "isOnline" INTEGER NOT NULL DEFAULT 0,
       "lastSyncAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
       "createdAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -167,10 +171,50 @@ export async function ensureDatabaseSchema(): Promise<void> {
       "razorpay_payment_id" TEXT,
       "processed_at" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
     )`,
+    `CREATE TABLE IF NOT EXISTS "Report" (
+      "id" TEXT NOT NULL PRIMARY KEY,
+      "reporter_user_id" TEXT NOT NULL,
+      "target_user_id" TEXT,
+      "chat_id" TEXT NOT NULL,
+      "message_id" TEXT,
+      "reason" TEXT NOT NULL,
+      "status" TEXT NOT NULL DEFAULT 'open',
+      "createdAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+    )`,
+    `CREATE TABLE IF NOT EXISTS "StoredFile" (
+      "id" TEXT NOT NULL PRIMARY KEY,
+      "filename" TEXT NOT NULL UNIQUE,
+      "uploader_user_id" TEXT NOT NULL,
+      "shop_id" TEXT,
+      "chat_id" TEXT,
+      "is_relay_temp" INTEGER NOT NULL DEFAULT 0,
+      "createdAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+    )`,
   ];
 
   for (const sql of statements) {
     await prisma.$executeRawUnsafe(sql);
+  }
+
+  // Idempotent column migrations for User & Device (PIN, lockouts, trusted devices)
+  const userCols = await prisma.$queryRawUnsafe<Array<{ name: string }>>(`PRAGMA table_info("User")`);
+  const userColNames = new Set(userCols.map((c) => c.name));
+  if (!userColNames.has('pin_hash')) {
+    await prisma.$executeRawUnsafe(`ALTER TABLE "User" ADD COLUMN "pin_hash" TEXT`);
+  }
+  if (!userColNames.has('failed_auth_attempts')) {
+    await prisma.$executeRawUnsafe(
+      `ALTER TABLE "User" ADD COLUMN "failed_auth_attempts" INTEGER NOT NULL DEFAULT 0`
+    );
+  }
+  if (!userColNames.has('locked_until')) {
+    await prisma.$executeRawUnsafe(`ALTER TABLE "User" ADD COLUMN "locked_until" DATETIME`);
+  }
+
+  const deviceCols = await prisma.$queryRawUnsafe<Array<{ name: string }>>(`PRAGMA table_info("Device")`);
+  const deviceColNames = new Set(deviceCols.map((c) => c.name));
+  if (!deviceColNames.has('is_trusted')) {
+    await prisma.$executeRawUnsafe(`ALTER TABLE "Device" ADD COLUMN "is_trusted" INTEGER NOT NULL DEFAULT 1`);
   }
 
   // Idempotent column migrations for existing PrintJob SQLite databases

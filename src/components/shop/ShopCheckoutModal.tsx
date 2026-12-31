@@ -1,16 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import {
-  CheckCircle2,
-  Clock,
-  Copy,
-  Loader2,
-  QrCode,
-  ShieldCheck,
-  Smartphone,
-  Sparkles,
-  Tag,
-  Zap,
-} from 'lucide-react';
+import { Clock, Copy, Loader2, QrCode, Smartphone, Tag } from 'lucide-react';
 import { Modal } from '../common/Modal';
 import { Button } from '../common/Button';
 import { useApp } from '../../context/AppContext';
@@ -18,7 +7,6 @@ import { useAuth } from '../../context/AuthContext';
 import { apiService } from '../../services/apiService';
 import { qrService } from '../../services/qrService';
 import { clipboardService } from '../../services/clipboardService';
-import { audioService } from '../../services/audioService';
 import { BillingCheckoutOrder, PrintShopProfile } from '../../types';
 
 interface ShopCheckoutModalProps {
@@ -57,11 +45,10 @@ export const ShopCheckoutModal: React.FC<ShopCheckoutModalProps> = ({
     if (completedRef.current) return;
     completedRef.current = true;
     stopPolling();
-    audioService.playFlashcodeSuccess();
     addToast({
       type: 'success',
-      title: 'Standard Plan Activated ⚡',
-      description: `₹${paidAmountInr} UPI credit confirmed — Standard features unlocked live!`,
+      title: 'Standard Plan Activated',
+      description: `₹${paidAmountInr} UPI credit confirmed.`,
     });
     onActivated();
     onClose();
@@ -82,7 +69,6 @@ export const ShopCheckoutModal: React.FC<ShopCheckoutModalProps> = ({
     return () => stopPolling();
   }, [isOpen]);
 
-  // Live WebSocket instant unlock (<1s when Android phone relays PhonePe/GPay/Paytm alert)
   useEffect(() => {
     if (!isOpen || !socket) return;
     const handleLiveActivation = (payload: { shopId?: string; amountInr?: number }) => {
@@ -95,7 +81,6 @@ export const ShopCheckoutModal: React.FC<ShopCheckoutModalProps> = ({
     };
   }, [isOpen, socket, shop.id, order?.payableAmountInr, shop.effectivePriceInr]);
 
-  // Countdown timer for 15-minute unique amount reservation
   useEffect(() => {
     if (!order?.expiresAt || !isOpen) return;
     const updateTick = () => {
@@ -107,14 +92,13 @@ export const ShopCheckoutModal: React.FC<ShopCheckoutModalProps> = ({
     return () => window.clearInterval(timer);
   }, [order?.expiresAt, isOpen]);
 
-  // Generate scannable UPI QR whenever checkout order is created
   useEffect(() => {
     if (!order?.upiUrl) {
       setUpiQrDataUrl('');
       return;
     }
     let active = true;
-    qrService.generateQRCodeDataUrl(order.upiUrl).then((url) => {
+    qrService.generateQRCodeDataUrl(order.upiUrl, { dark: '#1C1C1E', light: '#FFFFFF' }).then((url) => {
       if (active) setUpiQrDataUrl(url);
     });
     return () => {
@@ -139,7 +123,7 @@ export const ShopCheckoutModal: React.FC<ShopCheckoutModalProps> = ({
           handleActivationSuccess(res.payableAmountInr ?? res.amountInr);
         } else if (res.status === 'EXPIRED') {
           stopPolling();
-          setError('This 15-minute UPI reservation expired. Please generate a fresh QR.');
+          setError('Reservation expired. Generate a fresh UPI QR.');
           setOrder(null);
         }
       } catch {
@@ -202,43 +186,29 @@ export const ShopCheckoutModal: React.FC<ShopCheckoutModalProps> = ({
   };
 
   return (
-    <Modal isOpen={isOpen} onClose={onClose} title="Upgrade Print Shop" maxWidth="max-w-md">
+    <Modal isOpen={isOpen} onClose={onClose} title="Upgrade to Standard" maxWidth="max-w-md">
       <div className="space-y-4">
-        {/* Clean Plan Summary Card */}
-        <div className="rounded-2xl bg-gradient-to-br from-[#FF7A00]/15 via-[#FF7A00]/5 to-transparent border border-[#FF7A00]/30 p-4 space-y-3">
+        {/* Clean Grouped Plan Summary */}
+        <div className="rounded-[12px] bg-[#F2F2F7] border border-[#E5E5EA] p-4 space-y-3">
           <div className="flex items-start justify-between gap-3">
             <div>
-              <div className="inline-flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-[#FF7A00]">
-                <Sparkles size={12} />
-                Standard Plan • 30 Days
-              </div>
-              <h4 className="text-base font-bold text-white mt-0.5">{shop.name}</h4>
+              <div className="text-xs font-semibold text-[#007AFF]">Standard • 30 Days</div>
+              <h4 className="text-base font-bold text-[#1C1C1E] mt-0.5">{shop.name}</h4>
             </div>
             <div className="text-right shrink-0">
-              <div className="text-2xl font-extrabold text-white">₹{payableAmount}</div>
-              <div className="text-[11px] text-slate-400">zero fee UPI</div>
+              <div className="text-xl font-bold text-[#1C1C1E]">₹{payableAmount}</div>
+              <div className="text-xs text-[#6E6E73]">per month</div>
             </div>
           </div>
 
-          {shop.customPriceInr !== null && (
-            <div className="text-[11px] text-emerald-300 bg-emerald-500/10 border border-emerald-500/20 rounded-xl px-2.5 py-1.5 inline-flex items-center gap-1.5">
-              <CheckCircle2 size={12} />
-              Custom shop rate applied (Standard ₹{shop.standardPriceInr})
+          <div className="pt-2 border-t border-[#E5E5EA] grid grid-cols-2 gap-2 text-xs text-[#1C1C1E]">
+            <div className="rounded-[10px] bg-white border border-[#E5E5EA] p-2.5 text-center">
+              <div className="font-semibold">Unlimited files</div>
+              <div className="text-[#6E6E73] text-[11px]">No daily limit</div>
             </div>
-          )}
-
-          <div className="grid grid-cols-3 gap-2 pt-1 text-[11px] text-slate-300">
-            <div className="rounded-xl bg-black/25 px-2.5 py-2 text-center border border-white/5">
-              <div className="font-bold text-white">Unlimited</div>
-              <div className="text-slate-400">Files / day</div>
-            </div>
-            <div className="rounded-xl bg-black/25 px-2.5 py-2 text-center border border-white/5">
-              <div className="font-bold text-white">Unlimited</div>
-              <div className="text-slate-400">(Direct P2P)</div>
-            </div>
-            <div className="rounded-xl bg-black/25 px-2.5 py-2 text-center border border-white/5">
-              <div className="font-bold text-white">Instant</div>
-              <div className="text-slate-400">Auto-unlock</div>
+            <div className="rounded-[10px] bg-white border border-[#E5E5EA] p-2.5 text-center">
+              <div className="font-semibold">Unlimited size</div>
+              <div className="text-[#6E6E73] text-[11px]">Unlimited files and file size</div>
             </div>
           </div>
         </div>
@@ -246,21 +216,21 @@ export const ShopCheckoutModal: React.FC<ShopCheckoutModalProps> = ({
         {!order && (
           <>
             <div className="space-y-1.5">
-              <label className="text-xs font-medium text-slate-300 flex items-center gap-1.5">
-                <Tag size={13} className="text-slate-400" />
-                Coupon Code (optional)
+              <label className="text-xs font-medium text-[#6E6E73] flex items-center gap-1.5">
+                <Tag size={13} />
+                Coupon code (optional)
               </label>
               <input
                 type="text"
                 value={couponCode}
                 onChange={(e) => setCouponCode(e.target.value.toUpperCase())}
-                placeholder="e.g. LAUNCH50"
-                className="w-full px-3.5 py-2.5 rounded-xl bg-black/30 border border-white/10 text-sm text-white placeholder-slate-500 focus:outline-none focus:border-[#FF7A00]/60 uppercase"
+                placeholder="Enter code"
+                className="w-full ios-input px-3.5 py-2.5 text-[15px] uppercase"
               />
             </div>
 
             {error && (
-              <div className="rounded-xl bg-rose-500/15 border border-rose-500/30 px-3.5 py-2.5 text-xs text-rose-300">
+              <div className="rounded-[12px] bg-[#FFF2F2] border border-[#FF3B30]/30 px-3.5 py-2.5 text-xs text-[#FF3B30]">
                 {error}
               </div>
             )}
@@ -272,52 +242,48 @@ export const ShopCheckoutModal: React.FC<ShopCheckoutModalProps> = ({
               disabled={creatingOrder}
               icon={creatingOrder ? <Loader2 size={16} className="animate-spin" /> : <QrCode size={16} />}
             >
-              {creatingOrder ? 'Reserving UPI Amount...' : `Pay ₹${shop.effectivePriceInr} via UPI QR`}
+              {creatingOrder ? 'Preparing UPI QR...' : `Pay ₹${shop.effectivePriceInr} via UPI`}
             </Button>
           </>
         )}
 
         {order && (
-          <div className="rounded-2xl bg-black/35 border border-white/10 p-4 space-y-3.5 text-center">
-            <div className="flex items-center justify-between text-xs">
-              <span className="font-mono text-slate-400">Ref: {order.orderRef || order.razorpayOrderId}</span>
-              <span className="inline-flex items-center gap-1 text-amber-300 font-mono font-semibold">
+          <div className="rounded-[12px] bg-[#F2F2F7] border border-[#E5E5EA] p-4 space-y-3.5 text-center">
+            <div className="flex items-center justify-between text-xs text-[#6E6E73]">
+              <span>Ref: {order.orderRef || order.razorpayOrderId}</span>
+              <span className="inline-flex items-center gap-1 font-semibold text-[#1C1C1E]">
                 <Clock size={12} />
                 {formatTimer(secondsLeft)}
               </span>
             </div>
 
             {order.payableAmountInr !== undefined && order.payableAmountInr !== order.amountInr && (
-              <div className="rounded-xl bg-amber-500/15 border border-amber-500/30 px-3 py-2 text-xs text-amber-200">
-                Pay exact <strong>₹{order.payableAmountInr}</strong> (reserved unique amount for instant match)
+              <div className="rounded-[10px] bg-white border border-[#E5E5EA] px-3 py-2 text-xs text-[#1C1C1E]">
+                Pay exact <strong>₹{order.payableAmountInr}</strong> so your shop unlocks automatically.
               </div>
             )}
 
-            <div className="mx-auto w-44 h-44 rounded-2xl bg-[#0A0B0E] border border-white/10 p-2.5 flex items-center justify-center">
+            <div className="mx-auto w-44 h-44 rounded-[12px] bg-white border border-[#E5E5EA] p-2.5 flex items-center justify-center">
               {upiQrDataUrl ? (
-                <img
-                  src={upiQrDataUrl}
-                  alt={`UPI QR ₹${payableAmount}`}
-                  className="w-full h-full object-contain rounded-xl"
-                />
+                <img src={upiQrDataUrl} alt={`UPI QR ₹${payableAmount}`} className="w-full h-full object-contain" />
               ) : (
-                <Loader2 size={24} className="animate-spin text-[#FF7A00]" />
+                <Loader2 size={24} className="animate-spin text-[#007AFF]" />
               )}
             </div>
 
-            <div className="text-xs text-slate-300">
-              Scan with <strong>PhonePe / Google Pay / Paytm</strong>
+            <div className="text-xs text-[#6E6E73]">
+              Scan with PhonePe, Google Pay, or Paytm
               {order.ownerUpiId && (
                 <button
                   type="button"
                   onClick={async () => {
                     await clipboardService.copyToClipboard(order.ownerUpiId!);
-                    addToast({ type: 'success', title: 'UPI ID Copied', description: order.ownerUpiId });
+                    addToast({ type: 'success', title: 'UPI ID copied', description: order.ownerUpiId });
                   }}
-                  className="mx-auto mt-1 flex items-center gap-1 text-[11px] font-mono text-slate-400 hover:text-white"
+                  className="mx-auto mt-1 flex items-center gap-1 text-xs font-medium text-[#007AFF] min-h-[36px]"
                 >
                   <span>{order.ownerUpiId}</span>
-                  <Copy size={11} />
+                  <Copy size={12} />
                 </button>
               )}
             </div>
@@ -325,37 +291,34 @@ export const ShopCheckoutModal: React.FC<ShopCheckoutModalProps> = ({
             {order.upiUrl && (
               <a
                 href={order.upiUrl}
-                className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-2xl bg-[#FF7A00] hover:bg-orange-600 text-white text-sm font-semibold shadow-flash-glow transition-all"
+                className="w-full min-h-[44px] inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-[12px] bg-[#007AFF] text-white text-[15px] font-semibold"
               >
                 <Smartphone size={16} />
                 Pay ₹{payableAmount} in UPI App
               </a>
             )}
 
-            <div className="flex items-center justify-center gap-2 text-xs text-emerald-300 pt-0.5">
-              <Loader2 size={13} className="animate-spin" />
-              Listening for UPI payment confirmation...
+            <div className="flex items-center justify-center gap-2 text-xs text-[#6E6E73]">
+              <Loader2 size={13} className="animate-spin text-[#007AFF]" />
+              Waiting for UPI confirmation...
             </div>
 
             {error && (
-              <div className="rounded-xl bg-rose-500/15 border border-rose-500/30 px-3 py-2 text-xs text-rose-300">
+              <div className="rounded-[12px] bg-[#FFF2F2] border border-[#FF3B30]/30 px-3 py-2 text-xs text-[#FF3B30]">
                 {error}
               </div>
             )}
 
             {order.testMode && (
-              <div className="pt-2 border-t border-white/10 space-y-1.5">
-                <Button
-                  variant="secondary"
-                  size="sm"
-                  className="w-full"
-                  onClick={handleSimulateUpiAlert}
-                  disabled={simulating}
-                  icon={simulating ? <Loader2 size={14} className="animate-spin" /> : <Zap size={14} />}
-                >
-                  {simulating ? 'Verifying Alert...' : `Simulate PhonePe ₹${payableAmount} Alert`}
-                </Button>
-              </div>
+              <Button
+                variant="secondary"
+                size="sm"
+                className="w-full"
+                onClick={handleSimulateUpiAlert}
+                disabled={simulating}
+              >
+                {simulating ? 'Confirming...' : `Simulate ₹${payableAmount} UPI Alert`}
+              </Button>
             )}
 
             <button
@@ -364,17 +327,12 @@ export const ShopCheckoutModal: React.FC<ShopCheckoutModalProps> = ({
                 stopPolling();
                 setOrder(null);
               }}
-              className="text-xs text-slate-400 hover:text-white py-0.5 transition-colors"
+              className="text-xs font-medium text-[#007AFF] min-h-[36px]"
             >
-              Change coupon / cancel
+              Change coupon or cancel
             </button>
           </div>
         )}
-
-        <div className="flex items-center justify-center gap-1.5 text-[11px] text-slate-400">
-          <ShieldCheck size={13} className="text-emerald-400" />
-          Zero-fee UPI relay • Activates automatically in under 1 second
-        </div>
       </div>
     </Modal>
   );

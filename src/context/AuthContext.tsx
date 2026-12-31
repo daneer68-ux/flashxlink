@@ -26,6 +26,7 @@ interface AuthContextType {
   signOut: () => Promise<void>;
   linkedDevices: LinkedDevice[];
   socket: Socket | null;
+  refreshUser: () => Promise<UserProfile | null>;
   refreshLinkedDevices: () => Promise<void>;
   reconnectSocket: (user?: UserProfile | null, device?: LinkedDevice | null) => Socket | undefined;
 }
@@ -160,6 +161,21 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       }
     };
   }, []);
+
+  const refreshUser = async (): Promise<UserProfile | null> => {
+    const token = apiService.getToken();
+    if (!token) return null;
+    try {
+      const res = await apiService.get<{ user: UserProfile; device: LinkedDevice }>('/auth/me');
+      setCurrentUser(res.user);
+      setCurrentDevice(res.device);
+      await refreshLinkedDevices();
+      return res.user;
+    } catch (err) {
+      console.warn('[Auth] Failed to refresh user:', err);
+      return null;
+    }
+  };
 
   const refreshLinkedDevices = async () => {
     try {
@@ -411,6 +427,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         signOut,
         linkedDevices,
         socket,
+        refreshUser,
         refreshLinkedDevices,
         reconnectSocket,
       }}

@@ -1,24 +1,16 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
-  AlertTriangle,
-  ArrowLeft,
-  Check,
   CheckCircle2,
-  Clock,
-  Edit3,
-  EyeOff,
+  ExternalLink,
   FileUp,
   Loader2,
   Minus,
   Plus,
   Printer,
-  Send,
-  ShieldCheck,
   Trash2,
-  UserCheck,
-  X,
 } from 'lucide-react';
 import { Button } from '../common/Button';
+import { GlassCard } from '../common/GlassCard';
 import { useAuth } from '../../context/AuthContext';
 import { useApp } from '../../context/AppContext';
 import { apiService } from '../../services/apiService';
@@ -45,8 +37,7 @@ export const ShopCustomerView: React.FC<ShopCustomerViewProps> = ({ slug }) => {
   const { addToast } = useApp();
 
   const [identity, setIdentity] = useState<CustomerIdentity>(() => getOrCreateCustomerIdentity());
-  const [isEditingName, setIsEditingName] = useState(false);
-  const [nameDraft, setNameDraft] = useState(() =>
+  const [nameInput, setNameInput] = useState(() =>
     getOrCreateCustomerIdentity().name === 'Guest' ? '' : getOrCreateCustomerIdentity().name
   );
 
@@ -60,8 +51,8 @@ export const ShopCustomerView: React.FC<ShopCustomerViewProps> = ({ slug }) => {
   const [colorMode, setColorMode] = useState<'bw' | 'color'>('bw');
   const [sides, setSides] = useState<'single' | 'double'>('single');
   const [note, setNote] = useState('');
-  const [isGhost, setIsGhost] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [uploadProgress, setUploadProgress] = useState<{
     percent: number;
     speedMBs: number;
@@ -104,7 +95,7 @@ export const ShopCustomerView: React.FC<ShopCustomerViewProps> = ({ slug }) => {
       );
       setMyJobs(res.jobs || []);
     } catch {
-      // Non-fatal if empty
+      // Non-fatal
     }
   }, [slug, currentUser]);
 
@@ -140,17 +131,10 @@ export const ShopCustomerView: React.FC<ShopCustomerViewProps> = ({ slug }) => {
     };
   }, [socket, shopInfo, currentUser]);
 
-  const handleSaveName = (e: React.FormEvent) => {
-    e.preventDefault();
-    const updated = updateCustomerIdentityName(nameDraft || 'Guest');
+  const handleNameChange = (val: string) => {
+    setNameInput(val);
+    const updated = updateCustomerIdentityName(val || 'Guest');
     setIdentity(updated);
-    setNameDraft(updated.name === 'Guest' ? '' : updated.name);
-    setIsEditingName(false);
-    addToast({
-      type: 'success',
-      title: `Saved ID: ${updated.customerTag}`,
-      description: 'This phone is remembered automatically.',
-    });
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -158,7 +142,7 @@ export const ShopCustomerView: React.FC<ShopCustomerViewProps> = ({ slug }) => {
     if (!selectedFile || !shopInfo) return;
 
     if (!currentUser) {
-      addToast({ type: 'warn', title: 'Preparing session, please wait a moment...' });
+      addToast({ type: 'warn', title: 'Preparing session, try again in a moment.' });
       return;
     }
 
@@ -166,15 +150,22 @@ export const ShopCustomerView: React.FC<ShopCustomerViewProps> = ({ slug }) => {
       addToast({
         type: 'error',
         title: 'File Too Large',
-        description: `This shop currently accepts files up to ${shopInfo.maxFileMb} MB.`,
+        description: `This shop accepts files up to ${shopInfo.maxFileMb} MB.`,
       });
       return;
     }
 
+    const savedIdentity = updateCustomerIdentityName(nameInput || 'Guest');
+    setIdentity(savedIdentity);
+
     setSubmitting(true);
-    setUploadProgress({ percent: 0, speedMBs: 0, bytesTransferred: 0, totalBytes: selectedFile.size, etaSeconds: undefined });
+    setUploadProgress({
+      percent: 0,
+      speedMBs: 0,
+      bytesTransferred: 0,
+      totalBytes: selectedFile.size,
+    });
     try {
-      // Uses parallel 4-worker HTTP chunked streaming for fast low-RAM transfers
       const uploaded = await apiService.uploadFileChunked(selectedFile, (p) => {
         setUploadProgress({
           percent: p.percent,
@@ -194,9 +185,8 @@ export const ShopCustomerView: React.FC<ShopCustomerViewProps> = ({ slug }) => {
           colorMode,
           sides,
           note: note.trim() || undefined,
-          customerName: identity.name,
-          customerTag: identity.customerTag,
-          isGhost,
+          customerName: savedIdentity.name,
+          customerTag: savedIdentity.customerTag,
         }
       );
 
@@ -207,15 +197,15 @@ export const ShopCustomerView: React.FC<ShopCustomerViewProps> = ({ slug }) => {
       if (fileInputRef.current) fileInputRef.current.value = '';
       addToast({
         type: 'success',
-        title: 'Sent to Print Shop!',
-        description: `${res.job.fileName} (${identity.customerTag}) queued.`,
+        title: 'Sent to print shop',
+        description: `${res.job.fileName} is in the queue.`,
       });
       fetchShopPublic();
     } catch (err: any) {
       addToast({
         type: 'error',
-        title: 'Send Failed',
-        description: err?.message || 'Could not send file to print shop.',
+        title: 'Send failed',
+        description: err?.message || 'Could not send file.',
       });
     } finally {
       setSubmitting(false);
@@ -223,146 +213,88 @@ export const ShopCustomerView: React.FC<ShopCustomerViewProps> = ({ slug }) => {
     }
   };
 
-  const handleDeleteForEveryone = async (jobId: string) => {
+  const handleOpenMyFile = async (job: PrintJobRecord) => {
+    try {
+      const url = await apiService.getAuthorizedDownloadUrl(job.fileUrl, true);
+      window.open(url, '_blank', 'noopener,noreferrer');
+    } catch (err: any) {
+      addToast({ type: 'error', title: 'Could not open file', description: err?.message });
+    }
+  };
+
+  const handleDeleteJob = async (jobId: string) => {
     try {
       await apiService.delete(`/shop/jobs/${encodeURIComponent(jobId)}`);
       setMyJobs((prev) => prev.filter((j) => j.id !== jobId));
-      addToast({
-        type: 'info',
-        title: 'Deleted for Everyone',
-        description: 'Removed from shop screen and server storage.',
-      });
+      setConfirmDeleteId(null);
+      addToast({ type: 'info', title: 'File deleted' });
       fetchShopPublic();
     } catch (err: any) {
-      addToast({
-        type: 'error',
-        title: 'Delete Failed',
-        description: err?.message || 'Could not delete file.',
-      });
+      addToast({ type: 'error', title: 'Delete failed', description: err?.message || 'Try again.' });
     }
   };
 
   if (loadingShop) {
     return (
-      <div className="min-h-screen w-full bg-[#0A0B0E] text-white flex flex-col items-center justify-center gap-3 p-6">
-        <Loader2 size={28} className="animate-spin text-[#FF7A00]" />
-        <p className="text-sm text-slate-400">Connecting to Print Shop...</p>
+      <div className="min-h-screen w-full bg-[#F2F2F7] text-[#1C1C1E] flex flex-col items-center justify-center gap-2 p-6">
+        <Loader2 size={24} className="animate-spin text-[#007AFF]" />
+        <p className="text-sm text-[#6E6E73]">Loading print shop...</p>
       </div>
     );
   }
 
   if (shopError || !shopInfo) {
     return (
-      <div className="min-h-screen w-full bg-[#0A0B0E] text-white flex flex-col items-center justify-center gap-4 p-6 text-center">
-        <div className="w-14 h-14 rounded-2xl bg-rose-500/15 border border-rose-500/30 flex items-center justify-center text-rose-400">
-          <AlertTriangle size={26} />
-        </div>
+      <div className="min-h-screen w-full bg-[#F2F2F7] text-[#1C1C1E] flex flex-col items-center justify-center gap-3 p-6 text-center">
         <h1 className="text-lg font-bold">Print Shop Not Found</h1>
-        <p className="text-xs text-slate-400 max-w-xs">{shopError}</p>
-        <a
-          href="/"
-          className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-white/10 hover:bg-white/15 text-xs font-semibold"
-        >
-          <ArrowLeft size={14} />
-          Back to FlashLink X
+        <p className="text-sm text-[#6E6E73] max-w-xs">{shopError}</p>
+        <a href="/" className="min-h-[44px] inline-flex items-center px-4 text-sm font-semibold text-[#007AFF]">
+          Back to Home
         </a>
       </div>
     );
   }
 
   return (
-    <div className="min-h-screen w-full bg-[#0A0B0E] text-slate-100 py-6 px-4">
-      <div className="max-w-lg mx-auto space-y-5">
-        {/* Top Bar */}
-        <div className="flex items-center justify-between">
-          <div className="flex items-center gap-2.5">
-            <div className="w-10 h-10 rounded-2xl bg-[#FF7A00]/20 border border-[#FF7A00]/30 flex items-center justify-center text-[#FF7A00]">
-              <Printer size={20} />
-            </div>
-            <div>
-              <h1 className="text-lg font-bold text-white leading-tight">{shopInfo.name}</h1>
-              <p className="text-[11px] text-slate-400">FlashLink X Instant Print</p>
-            </div>
+    <div className="min-h-screen w-full bg-[#F2F2F7] text-[#1C1C1E] py-6 px-4">
+      <div className="max-w-lg mx-auto space-y-4">
+        {/* 1. Shop Name Header */}
+        <GlassCard className="flex items-center gap-3">
+          <div className="w-11 h-11 rounded-[12px] bg-[#007AFF] text-white flex items-center justify-center shrink-0">
+            <Printer size={20} />
           </div>
-          <a
-            href="/"
-            className="text-xs text-slate-400 hover:text-white flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-white/5 border border-white/10"
-          >
-            <ArrowLeft size={13} />
-            Home
-          </a>
-        </div>
+          <div className="min-w-0">
+            <h1 className="text-lg font-bold text-[#1C1C1E] truncate">{shopInfo.name}</h1>
+            <p className="text-xs text-[#6E6E73]">Tag: {identity.customerTag}</p>
+          </div>
+        </GlassCard>
 
-        {/* Returning Phone Identity Tag Bar (Name-XXXX without any login) */}
-        <div className="rounded-2xl bg-[#12141A]/90 border border-white/10 px-4 py-3 flex items-center justify-between gap-2">
-          {!isEditingName ? (
-            <>
-              <div className="flex items-center gap-2 min-w-0">
-                <UserCheck size={16} className="text-[#FF7A00] shrink-0" />
-                <div className="min-w-0">
-                  <div className="text-xs font-bold text-white font-mono truncate">
-                    {identity.customerTag}
-                  </div>
-                  <div className="text-[10px] text-slate-400">
-                    Remembered automatically on this phone
-                  </div>
-                </div>
-              </div>
-              <button
-                type="button"
-                onClick={() => {
-                  setNameDraft(identity.name === 'Guest' ? '' : identity.name);
-                  setIsEditingName(true);
-                }}
-                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl bg-white/10 hover:bg-white/15 text-[11px] font-medium text-white shrink-0"
-              >
-                <Edit3 size={12} />
-                Set Name
-              </button>
-            </>
-          ) : (
-            <form onSubmit={handleSaveName} className="flex items-center gap-2 w-full">
+        {!shopInfo.isAcceptingJobs && (
+          <GlassCard className="border-[#FF9500]/40 bg-white text-sm text-[#1C1C1E]">
+            This shop reached today’s free limit ({shopInfo.dailyFileLimit} files). Ask the shopkeeper to upgrade.
+          </GlassCard>
+        )}
+
+        {/* Upload Form */}
+        <form onSubmit={handleSubmit} className="space-y-4">
+          {/* 2. Name Field */}
+          <GlassCard className="space-y-2">
+            <label className="text-xs font-semibold text-[#6E6E73] block">Your Name</label>
+            <div className="flex items-center gap-2">
               <input
                 type="text"
-                value={nameDraft}
-                onChange={(e) => setNameDraft(e.target.value)}
-                placeholder="Your name e.g. Ravi"
+                value={nameInput}
+                onChange={(e) => handleNameChange(e.target.value)}
+                placeholder="Enter your name (optional)"
                 maxLength={20}
-                autoFocus
-                className="flex-1 min-w-0 px-3 py-1.5 rounded-xl bg-black/40 border border-white/15 text-xs text-white focus:outline-none focus:border-[#FF7A00]"
+                className="flex-1 min-w-0 ios-input px-3.5 py-2.5 text-[15px]"
               />
-              <span className="text-xs font-mono text-slate-400 shrink-0">-{identity.code4}</span>
-              <button
-                type="submit"
-                className="p-1.5 rounded-xl bg-[#FF7A00] text-white hover:bg-orange-600"
-                title="Save Name"
-              >
-                <Check size={14} />
-              </button>
-              <button
-                type="button"
-                onClick={() => setIsEditingName(false)}
-                className="p-1.5 rounded-xl bg-white/10 text-slate-300 hover:text-white"
-              >
-                <X size={14} />
-              </button>
-            </form>
-          )}
-        </div>
-
-        {/* Upload Form Card */}
-        <form
-          onSubmit={handleSubmit}
-          className="rounded-3xl bg-[#12141A]/90 border border-white/10 p-5 space-y-4 shadow-2xl"
-        >
-          {!shopInfo.isAcceptingJobs && (
-            <div className="rounded-2xl bg-amber-500/15 border border-amber-500/30 px-3.5 py-2.5 text-xs text-amber-200">
-              This shop reached today’s Free limit ({shopInfo.dailyFileLimit} files). Ask the shopkeeper to renew Standard for unlimited uploads.
+              <span className="text-xs text-[#6E6E73] shrink-0">-{identity.code4}</span>
             </div>
-          )}
+          </GlassCard>
 
-          {/* File Selector */}
-          <div>
+          {/* 3. File Picker */}
+          <GlassCard className="p-0 overflow-hidden">
             <input
               ref={fileInputRef}
               type="file"
@@ -372,124 +304,112 @@ export const ShopCustomerView: React.FC<ShopCustomerViewProps> = ({ slug }) => {
             />
             <label
               htmlFor="customer-print-file"
-              className="block rounded-2xl border-2 border-dashed border-white/15 hover:border-[#FF7A00]/60 bg-black/30 p-6 text-center cursor-pointer transition-colors"
+              className="block p-5 text-center cursor-pointer active:bg-[#F2F2F7] min-h-[88px]"
             >
-              <FileUp size={28} className="mx-auto text-[#FF7A00] mb-2" />
+              <FileUp size={24} className="mx-auto text-[#007AFF] mb-1.5" />
               {selectedFile ? (
-                <div className="space-y-1">
-                  <div className="text-sm font-semibold text-white truncate max-w-full">
+                <div className="space-y-0.5">
+                  <div className="text-[15px] font-semibold text-[#1C1C1E] truncate">
                     {selectedFile.name}
                   </div>
-                  <div className="text-xs text-emerald-400">
-                    {formatFileSize(selectedFile.size)} • Tap to change file
+                  <div className="text-xs text-[#007AFF]">
+                    {formatFileSize(selectedFile.size)} • Tap to change
                   </div>
                 </div>
               ) : (
-                <div className="space-y-1">
-                  <div className="text-sm font-semibold text-white">
-                    Tap to choose PDF, Photo or Document
+                <div className="space-y-0.5">
+                  <div className="text-[15px] font-semibold text-[#1C1C1E]">
+                    Choose file to print
                   </div>
-                  <div className="text-xs text-slate-400">
-                    {shopInfo.maxFileMb < 0 ? 'Unlimited (Direct P2P / Chunked Stream)' : `Max ${shopInfo.maxFileMb} MB • 4x Fast Stream`}
+                  <div className="text-xs text-[#6E6E73]">
+                    {shopInfo.maxFileMb > 0 ? `Up to ${shopInfo.maxFileMb} MB per file` : 'Any file size'}
                   </div>
                 </div>
               )}
             </label>
-          </div>
+          </GlassCard>
 
-          {/* Print Options */}
-          <div className="grid grid-cols-3 gap-2.5">
-            <div className="rounded-2xl bg-black/30 border border-white/10 p-2.5 text-center space-y-1.5">
-              <div className="text-[11px] text-slate-400">Copies</div>
-              <div className="flex items-center justify-center gap-2">
+          {/* 4. Options: Copies, B&W/Colour, Single/Double Side, Note */}
+          <GlassCard className="p-0 divide-y divide-[#E5E5EA]">
+            {/* Copies */}
+            <div className="px-4 py-3 flex items-center justify-between min-h-[54px]">
+              <span className="text-[15px] font-medium text-[#1C1C1E]">Copies</span>
+              <div className="flex items-center gap-3">
                 <button
                   type="button"
                   onClick={() => setCopies((c) => Math.max(1, c - 1))}
-                  className="w-7 h-7 rounded-lg bg-white/10 hover:bg-white/15 flex items-center justify-center"
+                  aria-label="Decrease copies"
+                  className="w-11 h-11 rounded-[12px] bg-[#F2F2F7] border border-[#E5E5EA] flex items-center justify-center text-[#007AFF]"
                 >
-                  <Minus size={13} />
+                  <Minus size={16} />
                 </button>
-                <span className="text-sm font-bold text-white w-5">{copies}</span>
+                <span className="text-base font-semibold w-6 text-center">{copies}</span>
                 <button
                   type="button"
                   onClick={() => setCopies((c) => Math.min(99, c + 1))}
-                  className="w-7 h-7 rounded-lg bg-white/10 hover:bg-white/15 flex items-center justify-center"
+                  aria-label="Increase copies"
+                  className="w-11 h-11 rounded-[12px] bg-[#F2F2F7] border border-[#E5E5EA] flex items-center justify-center text-[#007AFF]"
                 >
-                  <Plus size={13} />
+                  <Plus size={16} />
                 </button>
               </div>
             </div>
 
-            <div className="rounded-2xl bg-black/30 border border-white/10 p-2.5 text-center space-y-1.5">
-              <div className="text-[11px] text-slate-400">Color</div>
-              <div className="grid grid-cols-2 gap-1">
-                {(['bw', 'color'] as const).map((mode) => (
+            {/* B&W / Colour */}
+            <div className="px-4 py-3 flex items-center justify-between gap-3 min-h-[54px]">
+              <span className="text-[15px] font-medium text-[#1C1C1E]">Colour</span>
+              <div className="flex rounded-[12px] bg-[#F2F2F7] p-1 border border-[#E5E5EA]">
+                {(['bw', 'color'] as const).map((m) => (
                   <button
-                    key={mode}
+                    key={m}
                     type="button"
-                    onClick={() => setColorMode(mode)}
-                    className={`py-1 rounded-lg text-[11px] font-semibold transition-colors ${
-                      colorMode === mode
-                        ? 'bg-[#FF7A00] text-white'
-                        : 'bg-white/5 text-slate-300'
+                    onClick={() => setColorMode(m)}
+                    className={`min-h-[36px] px-4 rounded-[9px] text-sm font-medium ${
+                      colorMode === m ? 'bg-white text-[#1C1C1E] border border-[#E5E5EA]' : 'text-[#6E6E73]'
                     }`}
                   >
-                    {mode === 'bw' ? 'B&W' : 'Color'}
+                    {m === 'bw' ? 'B&W' : 'Colour'}
                   </button>
                 ))}
               </div>
             </div>
 
-            <div className="rounded-2xl bg-black/30 border border-white/10 p-2.5 text-center space-y-1.5">
-              <div className="text-[11px] text-slate-400">Sides</div>
-              <div className="grid grid-cols-2 gap-1">
+            {/* Single / Double Side */}
+            <div className="px-4 py-3 flex items-center justify-between gap-3 min-h-[54px]">
+              <span className="text-[15px] font-medium text-[#1C1C1E]">Sides</span>
+              <div className="flex rounded-[12px] bg-[#F2F2F7] p-1 border border-[#E5E5EA]">
                 {(['single', 'double'] as const).map((s) => (
                   <button
                     key={s}
                     type="button"
                     onClick={() => setSides(s)}
-                    className={`py-1 rounded-lg text-[11px] font-semibold transition-colors ${
-                      sides === s ? 'bg-[#FF7A00] text-white' : 'bg-white/5 text-slate-300'
+                    className={`min-h-[36px] px-4 rounded-[9px] text-sm font-medium ${
+                      sides === s ? 'bg-white text-[#1C1C1E] border border-[#E5E5EA]' : 'text-[#6E6E73]'
                     }`}
                   >
-                    {s === 'single' ? '1-Side' : '2-Side'}
+                    {s === 'single' ? 'Single' : 'Double'}
                   </button>
                 ))}
               </div>
             </div>
-          </div>
 
-          <input
-            type="text"
-            value={note}
-            onChange={(e) => setNote(e.target.value)}
-            placeholder="Print note e.g. bind pages 1–5 (optional)"
-            maxLength={120}
-            className="w-full px-3.5 py-2.5 rounded-xl bg-black/30 border border-white/10 text-xs text-white placeholder-slate-500 focus:outline-none focus:border-[#FF7A00]/60"
-          />
+            {/* Note */}
+            <div className="p-4">
+              <input
+                type="text"
+                value={note}
+                onChange={(e) => setNote(e.target.value)}
+                placeholder="Note for print shop (optional)"
+                maxLength={120}
+                className="w-full ios-input px-3.5 py-2.5 text-[15px]"
+              />
+            </div>
+          </GlassCard>
 
-          {/* Ghost Mode Toggle (Never saved to shopkeeper's Show History) */}
-          <button
-            type="button"
-            onClick={() => setIsGhost((v) => !v)}
-            className={`w-full rounded-2xl px-3.5 py-2.5 border flex items-center justify-between text-xs transition-colors ${
-              isGhost
-                ? 'bg-purple-500/15 border-purple-400/40 text-purple-200'
-                : 'bg-black/25 border-white/10 text-slate-400 hover:text-slate-200'
-            }`}
-          >
-            <span className="flex items-center gap-2 font-medium">
-              <EyeOff size={14} className={isGhost ? 'text-purple-300' : 'text-slate-400'} />
-              Ghost Print (never saved to history)
-            </span>
-            <span className="font-mono text-[10px] font-bold uppercase">
-              {isGhost ? 'ON' : 'OFF'}
-            </span>
-          </button>
-
+          {/* 5. Flat Progress Bar */}
           {uploadProgress && (
-            <div className="rounded-xl bg-black/35 border border-white/10 p-3 space-y-1.5">
-              <div className="flex items-center justify-between text-[11px] font-mono text-slate-300">
+            <GlassCard className="space-y-2">
+              <div className="flex items-center justify-between text-xs text-[#6E6E73]">
                 <span>
                   {(uploadProgress.bytesTransferred / (1024 * 1024)).toFixed(1)} MB /{' '}
                   {(uploadProgress.totalBytes / (1024 * 1024)).toFixed(1)} MB
@@ -497,98 +417,103 @@ export const ShopCustomerView: React.FC<ShopCustomerViewProps> = ({ slug }) => {
                 <span>
                   {uploadProgress.percent}%
                   {uploadProgress.speedMBs > 0 ? ` • ${uploadProgress.speedMBs} MB/s` : ''}
-                  {uploadProgress.etaSeconds !== undefined ? ` • ~${uploadProgress.etaSeconds}s left` : ''}
+                  {uploadProgress.etaSeconds !== undefined ? ` • ${uploadProgress.etaSeconds}s left` : ''}
                 </span>
               </div>
-              <div className="w-full h-1.5 rounded-full bg-white/10 overflow-hidden">
+              <div className="w-full h-2 rounded-full bg-[#E5E5EA] overflow-hidden">
                 <div
-                  className="h-full bg-[#FF7A00] transition-all duration-150"
+                  className="h-full bg-[#007AFF]"
                   style={{ width: `${uploadProgress.percent}%` }}
                 />
               </div>
-            </div>
+            </GlassCard>
           )}
 
+          {/* 6. Primary Send Button */}
           <Button
             type="submit"
             variant="primary"
+            size="lg"
             className="w-full"
             disabled={!selectedFile || submitting || !shopInfo.isAcceptingJobs}
-            icon={submitting ? <Loader2 size={16} className="animate-spin" /> : <Send size={16} />}
           >
-            {submitting
-              ? `Sending (${uploadProgress?.percent ?? 0}%)...`
-              : `Send as ${identity.customerTag}`}
+            {submitting ? `Sending (${uploadProgress?.percent ?? 0}%)...` : 'Send'}
           </Button>
-
-          <div className="flex items-center justify-center gap-1.5 text-[11px] text-slate-400">
-            <ShieldCheck size={13} className="text-emerald-400" />
-            Private queue — only {shopInfo.name} sees your file; delete anytime
-          </div>
         </form>
 
-        {/* Customer's Own Sent Jobs with Anytime Delete for Everyone */}
+        {/* 7. List of My Sent Files with Open + Delete (with confirmation) */}
         {myJobs.length > 0 && (
-          <div className="rounded-3xl bg-[#12141A]/90 border border-white/10 p-4 space-y-3">
-            <h2 className="text-xs font-semibold uppercase tracking-wider text-slate-400">
-              Your Sent Files ({myJobs.length})
-            </h2>
-            <div className="space-y-2">
+          <div className="space-y-1.5 pt-2">
+            <div className="px-2 text-xs font-semibold uppercase tracking-wide text-[#6E6E73]">
+              My Sent Files ({myJobs.length})
+            </div>
+            <GlassCard className="p-0 divide-y divide-[#E5E5EA]">
               {myJobs.map((job) => (
-                <div
-                  key={job.id}
-                  className="rounded-2xl bg-black/30 border border-white/5 px-3.5 py-2.5 flex items-center justify-between gap-3"
-                >
-                  <div className="min-w-0">
-                    <div className="text-xs font-semibold text-white truncate flex items-center gap-1.5">
-                      <span className="truncate">{job.fileName}</span>
-                      {job.isGhost && (
-                        <span className="px-1.5 py-0.2 rounded bg-purple-500/20 text-purple-300 text-[9px] font-mono shrink-0">
-                          Ghost
-                        </span>
-                      )}
+                <div key={job.id} className="p-4 space-y-2.5">
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="text-[15px] font-semibold text-[#1C1C1E] truncate">
+                        {job.fileName}
+                      </div>
+                      <div className="text-xs text-[#6E6E73] mt-0.5">
+                        {formatIstTime(job.createdAt)} • {job.copies}x •{' '}
+                        {job.colorMode === 'color' ? 'Colour' : 'B&W'} •{' '}
+                        {job.sides === 'double' ? 'Double' : 'Single'}
+                      </div>
                     </div>
-                    <div className="text-[11px] text-slate-400 flex items-center gap-1.5 flex-wrap">
-                      <Clock size={11} />
-                      <span>{formatIstTime(job.createdAt)}</span>
-                      <span>•</span>
-                      <span>
-                        {job.copies}x • {job.colorMode === 'color' ? 'Color' : 'B&W'} •{' '}
-                        {job.sides === 'double' ? '2-Side' : '1-Side'}
-                      </span>
-                    </div>
-                  </div>
-                  <div className="flex items-center gap-1.5 shrink-0">
-                    <span
-                      className={`px-2.5 py-1 rounded-full text-[10px] font-semibold inline-flex items-center gap-1 ${
-                        job.status === 'printed'
-                          ? 'bg-emerald-500/15 text-emerald-300'
-                          : job.status === 'printing'
-                            ? 'bg-amber-500/15 text-amber-300'
-                            : 'bg-white/10 text-slate-300'
-                      }`}
-                    >
-                      {job.status === 'printed' && <CheckCircle2 size={11} />}
+
+                    <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-[#F2F2F7] border border-[#E5E5EA] text-xs font-medium text-[#1C1C1E] shrink-0">
+                      {job.status === 'printed' && <CheckCircle2 size={12} className="text-[#34C759]" />}
                       {job.status === 'printed'
                         ? 'Printed'
                         : job.status === 'printing'
-                          ? 'Printing...'
-                          : 'In Queue'}
+                          ? 'Printing'
+                          : 'In queue'}
                     </span>
-                    <button
-                      type="button"
-                      onClick={() => handleDeleteForEveryone(job.id)}
-                      className="p-1.5 rounded-xl bg-rose-500/15 hover:bg-rose-500/30 text-rose-300 transition-colors"
-                      title="Delete for Everyone (removes from shop too)"
-                    >
-                      <Trash2 size={13} />
-                    </button>
                   </div>
+
+                  {confirmDeleteId === job.id ? (
+                    <div className="flex items-center justify-end gap-2">
+                      <span className="text-xs text-[#6E6E73] mr-auto">Delete this file?</span>
+                      <Button size="sm" variant="secondary" onClick={() => setConfirmDeleteId(null)}>
+                        Cancel
+                      </Button>
+                      <Button size="sm" variant="danger" onClick={() => handleDeleteJob(job.id)}>
+                        Confirm Delete
+                      </Button>
+                    </div>
+                  ) : (
+                    <div className="flex items-center justify-end gap-2">
+                      <button
+                        type="button"
+                        onClick={() => handleOpenMyFile(job)}
+                        className="min-h-[44px] px-3 rounded-[12px] bg-[#F2F2F7] border border-[#E5E5EA] text-sm font-medium text-[#007AFF] inline-flex items-center gap-1.5"
+                      >
+                        <ExternalLink size={14} />
+                        Open
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setConfirmDeleteId(job.id)}
+                        className="min-h-[44px] px-3 rounded-[12px] bg-[#F2F2F7] border border-[#E5E5EA] text-sm font-medium text-[#FF3B30] inline-flex items-center gap-1.5"
+                      >
+                        <Trash2 size={14} />
+                        Delete
+                      </button>
+                    </div>
+                  )}
                 </div>
               ))}
-            </div>
+            </GlassCard>
           </div>
         )}
+
+        {/* 8. Single small footer link */}
+        <div className="text-center pt-2 pb-4">
+          <a href="/chat" className="inline-flex items-center min-h-[44px] px-3 text-sm text-[#007AFF]">
+            Chat with friends
+          </a>
+        </div>
       </div>
     </div>
   );

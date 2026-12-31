@@ -4,14 +4,17 @@ export class QRService {
   /**
    * Generates a data URL for a given text or Flash ID share URL
    */
-  public async generateQRCodeDataUrl(text: string): Promise<string> {
+  public async generateQRCodeDataUrl(
+    text: string,
+    colors?: { dark?: string; light?: string }
+  ): Promise<string> {
     try {
       return await QRCode.toDataURL(text, {
         width: 320,
         margin: 2,
         color: {
-          dark: '#FF7A00',
-          light: '#0A0B0E',
+          dark: colors?.dark || '#1C1C1E',
+          light: colors?.light || '#FFFFFF',
         },
         errorCorrectionLevel: 'H',
       });

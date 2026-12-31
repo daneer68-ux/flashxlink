@@ -4,7 +4,6 @@ import {
   CheckCircle2,
   IndianRupee,
   KeyRound,
-  Loader2,
   Lock,
   Plus,
   RefreshCw,
@@ -330,25 +329,25 @@ export const AdminView: React.FC = () => {
 
   if (!adminToken) {
     return (
-      <div className="min-h-screen w-full bg-[#0A0B0E] text-white flex items-center justify-center p-4">
-        <GlassCard glow className="w-full max-w-md p-6 sm:p-8 space-y-5">
+      <div className="min-h-screen w-full bg-[#F2F2F7] text-[#1C1C1E] flex items-center justify-center p-4">
+        <GlassCard className="w-full max-w-md space-y-5">
           <div className="flex items-center justify-between">
-            <div className="w-11 h-11 rounded-2xl bg-[#FF7A00]/20 border border-[#FF7A00]/30 flex items-center justify-center text-[#FF7A00]">
+            <div className="w-11 h-11 rounded-[12px] bg-[#007AFF]/10 border border-[#E5E5EA] flex items-center justify-center text-[#007AFF]">
               <KeyRound size={20} />
             </div>
             <a
               href="/"
-              className="text-xs text-slate-400 hover:text-white inline-flex items-center gap-1"
+              className="min-h-[44px] px-2 text-xs font-semibold text-[#007AFF] inline-flex items-center gap-1"
             >
-              <ArrowLeft size={13} />
+              <ArrowLeft size={14} />
               Back to App
             </a>
           </div>
 
           <div>
-            <h1 className="text-xl font-bold">Owner Admin Console</h1>
-            <p className="text-xs text-slate-400 mt-1">
-              Manage per-shop custom ₹ pricing, coupons, and automated Razorpay webhook ledger.
+            <h1 className="text-xl font-bold text-[#1C1C1E]">Owner Admin Console</h1>
+            <p className="text-xs text-[#6E6E73] mt-1">
+              Manage per-shop custom ₹ pricing, coupons, owner PIN resets, and group reports.
             </p>
           </div>
 
@@ -359,13 +358,13 @@ export const AdminView: React.FC = () => {
               onChange={(e) => setAdminKeyInput(e.target.value)}
               placeholder="Enter ADMIN_KEY"
               required
-              className="w-full px-4 py-3 rounded-xl bg-black/35 border border-white/10 text-sm text-white placeholder-slate-500 focus:outline-none focus:border-[#FF7A00]/60"
+              className="w-full min-h-[44px] px-4 rounded-[12px] bg-[#F2F2F7] border border-[#E5E5EA] text-[15px] text-[#1C1C1E] placeholder-[#8E8E93] focus:outline-none focus:border-[#007AFF]"
             />
             <Button
               type="submit"
               className="w-full"
               disabled={loggingIn}
-              icon={loggingIn ? <Loader2 size={16} className="animate-spin" /> : <Lock size={16} />}
+              icon={<Lock size={16} />}
             >
               {loggingIn ? 'Unlocking...' : 'Unlock Admin Console'}
             </Button>
@@ -376,36 +375,36 @@ export const AdminView: React.FC = () => {
   }
 
   return (
-    <div className="min-h-screen w-full bg-[#0A0B0E] text-slate-100 p-4 sm:p-6">
-      <div className="max-w-6xl mx-auto space-y-6">
+    <div className="min-h-screen w-full bg-[#F2F2F7] text-[#1C1C1E] p-4 sm:p-6">
+      <div className="max-w-6xl mx-auto space-y-5">
         {/* Top Bar */}
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div>
-            <h1 className="text-xl sm:text-2xl font-bold text-white flex items-center gap-2">
-              <ShieldCheck size={22} className="text-[#FF7A00]" />
-              FlashLink X SaaS Admin
+            <h1 className="text-xl font-bold text-[#1C1C1E] flex items-center gap-2">
+              <ShieldCheck size={22} className="text-[#007AFF]" />
+              FlashLink X Admin
             </h1>
-            <p className="text-xs text-slate-400">
-              Whole-INR SaaS revenue • Custom shop rates • 100% Automatic Razorpay webhooks
+            <p className="text-xs text-[#6E6E73]">
+              Whole-INR revenue, custom shop rates, owner PIN resets, and moderation reports
             </p>
           </div>
           <div className="flex items-center gap-2">
             <a
               href="/"
-              className="px-3 py-2 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-xs font-medium inline-flex items-center gap-1.5"
+              className="min-h-[44px] px-3.5 rounded-[12px] bg-white border border-[#E5E5EA] text-xs font-semibold text-[#1C1C1E] inline-flex items-center gap-1.5"
             >
-              <ArrowLeft size={13} />
+              <ArrowLeft size={14} />
               App
             </a>
             <Button
               variant="secondary"
               size="sm"
               onClick={() => loadOverview(adminToken)}
-              icon={<RefreshCw size={14} className={loadingOverview ? 'animate-spin' : ''} />}
+              icon={<RefreshCw size={14} />}
             >
-              Refresh
+              {loadingOverview ? 'Loading...' : 'Refresh'}
             </Button>
-            <Button variant="ghost" size="sm" onClick={handleSignOutAdmin}>
+            <Button variant="secondary" size="sm" onClick={handleSignOutAdmin}>
               Lock
             </Button>
           </div>
@@ -416,51 +415,49 @@ export const AdminView: React.FC = () => {
             {/* Whole-INR KPI Cards */}
             <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
               <GlassCard className="p-4">
-                <div className="text-xs text-slate-400">Total Revenue</div>
-                <div className="text-2xl font-extrabold text-white mt-1 flex items-center gap-0.5">
-                  <IndianRupee size={18} className="text-[#FF7A00]" />
+                <div className="text-xs font-semibold text-[#6E6E73]">Total Revenue</div>
+                <div className="text-2xl font-bold text-[#1C1C1E] mt-1 flex items-center gap-0.5">
+                  <IndianRupee size={18} className="text-[#007AFF]" />
                   {overview.stats.totalRevenueInr}
                 </div>
               </GlassCard>
               <GlassCard className="p-4">
-                <div className="text-xs text-slate-400">Today’s Revenue</div>
-                <div className="text-2xl font-extrabold text-emerald-300 mt-1 flex items-center gap-0.5">
+                <div className="text-xs font-semibold text-[#6E6E73]">Today’s Revenue</div>
+                <div className="text-2xl font-bold text-[#007AFF] mt-1 flex items-center gap-0.5">
                   <IndianRupee size={18} />
                   {overview.stats.todayRevenueInr}
                 </div>
               </GlassCard>
               <GlassCard className="p-4">
-                <div className="text-xs text-slate-400">Paid Print Shops</div>
-                <div className="text-2xl font-extrabold text-white mt-1">
+                <div className="text-xs font-semibold text-[#6E6E73]">Paid Print Shops</div>
+                <div className="text-2xl font-bold text-[#1C1C1E] mt-1">
                   {overview.stats.activePaidSubscriptions}
-                  <span className="text-xs font-normal text-slate-400">
+                  <span className="text-xs font-normal text-[#6E6E73]">
                     {' '}
                     / {overview.stats.totalShops}
                   </span>
                 </div>
               </GlassCard>
               <GlassCard className="p-4">
-                <div className="text-xs text-slate-400">Standard Monthly</div>
-                <div className="text-2xl font-extrabold text-white mt-1 flex items-center gap-0.5">
-                  <IndianRupee size={18} className="text-[#FF7A00]" />
+                <div className="text-xs font-semibold text-[#6E6E73]">Standard Monthly</div>
+                <div className="text-2xl font-bold text-[#1C1C1E] mt-1 flex items-center gap-0.5">
+                  <IndianRupee size={18} className="text-[#007AFF]" />
                   {overview.stats.standardPriceInr}
-                  <span className="text-xs font-normal text-slate-400 ml-1">/mo</span>
+                  <span className="text-xs font-normal text-[#6E6E73] ml-1">/mo</span>
                 </div>
               </GlassCard>
             </div>
 
-            {/* Pending UPI Offline Fallback Approvals (only shown when PENDING orders await phone relay) */}
+            {/* Pending UPI Offline Fallback Approvals */}
             {overview.payments.some((p) => p.status === 'PENDING' || p.status === 'CREATED') && (
-              <GlassCard className="p-5 space-y-3 border border-amber-500/30">
-                <div className="flex items-center justify-between">
-                  <h2 className="text-base font-bold text-white flex items-center gap-2">
-                    Pending UPI Fallback Queue
-                  </h2>
-                  <span className="text-[11px] text-amber-300">
+              <GlassCard className="space-y-3 border border-[#007AFF]/40">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h2 className="text-base font-bold text-[#1C1C1E]">Pending UPI Fallback Queue</h2>
+                  <span className="text-xs text-[#6E6E73]">
                     Use 1-click Approve only if phone relay was offline
                   </span>
                 </div>
-                <div className="space-y-2">
+                <div className="rounded-[12px] border border-[#E5E5EA] divide-y divide-[#E5E5EA]">
                   {overview.payments
                     .filter((p) => p.status === 'PENDING' || p.status === 'CREATED')
                     .map((p) => {
@@ -468,13 +465,13 @@ export const AdminView: React.FC = () => {
                       return (
                         <div
                           key={p.id}
-                          className="rounded-xl bg-black/35 border border-white/10 px-3.5 py-2.5 flex items-center justify-between gap-3 text-xs"
+                          className="p-3.5 flex items-center justify-between gap-3 text-xs"
                         >
                           <div className="min-w-0">
-                            <div className="font-semibold text-white truncate">
-                              {p.shopName} • <span className="text-amber-300">₹{amt}</span>
+                            <div className="font-semibold text-[#1C1C1E] truncate">
+                              {p.shopName} • <span className="text-[#007AFF]">₹{amt}</span>
                             </div>
-                            <div className="text-[11px] text-slate-400 font-mono truncate">
+                            <div className="text-xs text-[#6E6E73] truncate">
                               {p.razorpayOrderId} • {new Date(p.createdAt).toLocaleTimeString('en-IN')}
                             </div>
                           </div>
@@ -493,18 +490,18 @@ export const AdminView: React.FC = () => {
               </GlassCard>
             )}
 
-            {/* Print Shops & Owner-Only Custom Pricing */}
-            <GlassCard className="p-5 space-y-4">
-              <div className="flex items-center justify-between">
-                <h2 className="text-base font-bold text-white flex items-center gap-2">
-                  <Store size={17} className="text-[#FF7A00]" />
+            {/* Print Shops, PIN & Custom Pricing */}
+            <GlassCard className="space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h2 className="text-base font-bold text-[#1C1C1E] flex items-center gap-2">
+                  <Store size={17} className="text-[#007AFF]" />
                   Print Shops, PIN & Custom Pricing
                 </h2>
-                <span className="text-xs text-slate-400">Owner-only pricing & PIN reset</span>
+                <span className="text-xs text-[#6E6E73]">Owner-only pricing & PIN reset</span>
               </div>
 
               {resetPinResult && (
-                <div className="rounded-xl bg-amber-500/15 border border-amber-500/30 px-3.5 py-2.5 text-xs text-amber-200 flex items-center justify-between gap-2">
+                <div className="rounded-[12px] bg-[#007AFF]/10 border border-[#007AFF]/30 px-4 py-3 text-xs text-[#1C1C1E] flex items-center justify-between gap-2">
                   <span>
                     Temporary 6-digit PIN for <strong>{resetPinResult.shopName}</strong>:{' '}
                     <strong>{resetPinResult.tempPin}</strong> (all devices signed out)
@@ -512,7 +509,7 @@ export const AdminView: React.FC = () => {
                   <button
                     type="button"
                     onClick={() => setResetPinResult(null)}
-                    className="text-amber-300 underline text-[11px]"
+                    className="text-[#007AFF] font-semibold"
                   >
                     Dismiss
                   </button>
@@ -520,36 +517,36 @@ export const AdminView: React.FC = () => {
               )}
 
               {overview.shops.length === 0 ? (
-                <p className="text-xs text-slate-400 py-4">No print shops registered yet.</p>
+                <p className="text-xs text-[#6E6E73] py-3">No print shops registered yet.</p>
               ) : (
-                <div className="space-y-2.5">
+                <div className="rounded-[12px] border border-[#E5E5EA] divide-y divide-[#E5E5EA]">
                   {overview.shops.map((s) => (
                     <div
                       key={s.id}
-                      className="rounded-2xl bg-black/30 border border-white/10 p-3.5 flex flex-col lg:flex-row lg:items-center justify-between gap-3"
+                      className="p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-3"
                     >
                       <div className="space-y-1 min-w-0">
                         <div className="flex flex-wrap items-center gap-2">
-                          <span className="font-semibold text-sm text-white">{s.name}</span>
-                          <span className="text-xs font-mono text-slate-400">/s/{s.slug}</span>
+                          <span className="font-semibold text-sm text-[#1C1C1E]">{s.name}</span>
+                          <span className="text-xs text-[#6E6E73]">/s/{s.slug}</span>
                           <span
-                            className={`px-2 py-0.5 rounded-full text-[10px] font-semibold uppercase ${
+                            className={`px-2 py-0.5 rounded-[8px] text-[11px] font-semibold uppercase ${
                               s.planCode === 'standard'
-                                ? 'bg-emerald-500/15 text-emerald-300'
-                                : 'bg-white/10 text-slate-300'
+                                ? 'bg-[#007AFF] text-white'
+                                : 'bg-[#F2F2F7] text-[#6E6E73]'
                             }`}
                           >
                             {s.planCode}
                           </span>
                         </div>
-                        <div className="text-xs text-slate-400">
+                        <div className="text-xs text-[#6E6E73]">
                           Owner @{s.ownerUsername} • Rate:{' '}
-                          <strong className="text-white">₹{s.effectivePriceInr}/mo</strong>
+                          <strong className="text-[#1C1C1E]">₹{s.effectivePriceInr}/mo</strong>
                           {s.customPriceInr !== null && (
-                            <span className="text-amber-300 ml-1.5">(Custom Override)</span>
+                            <span className="text-[#007AFF] ml-1.5">(Custom Override)</span>
                           )}{' '}
-                          • Jobs: {s.totalJobsCount}{' '}
-                          • PIN: {s.ownerLockedUntil ? 'Locked 15m' : s.ownerHasPin ? 'Set' : 'Missing'}
+                          • Jobs: {s.totalJobsCount} • PIN:{' '}
+                          {s.ownerLockedUntil ? 'Locked 15m' : s.ownerHasPin ? 'Set' : 'Missing'}
                         </div>
                       </div>
 
@@ -571,7 +568,7 @@ export const AdminView: React.FC = () => {
                             setPriceDrafts((prev) => ({ ...prev, [s.id]: e.target.value }))
                           }
                           placeholder={`₹${s.effectivePriceInr}`}
-                          className="w-24 px-2.5 py-1.5 rounded-xl bg-black/40 border border-white/10 text-xs text-white focus:outline-none focus:border-[#FF7A00]/60"
+                          className="w-24 min-h-[38px] px-2.5 rounded-[10px] bg-[#F2F2F7] border border-[#E5E5EA] text-xs text-[#1C1C1E] focus:outline-none focus:border-[#007AFF]"
                         />
                         <Button
                           size="sm"
@@ -584,7 +581,7 @@ export const AdminView: React.FC = () => {
                         {s.customPriceInr !== null && (
                           <Button
                             size="sm"
-                            variant="ghost"
+                            variant="secondary"
                             disabled={savingShopId === s.id}
                             onClick={() => handleSaveCustomPrice(s.id, true)}
                           >
@@ -599,10 +596,10 @@ export const AdminView: React.FC = () => {
             </GlassCard>
 
             {/* Coupons + Automated Webhook Ledger */}
-            <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-              <GlassCard className="lg:col-span-5 p-5 space-y-4">
-                <h2 className="text-base font-bold text-white flex items-center gap-2">
-                  <Tag size={16} className="text-[#FF7A00]" />
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
+              <GlassCard className="lg:col-span-5 space-y-4">
+                <h2 className="text-base font-bold text-[#1C1C1E] flex items-center gap-2">
+                  <Tag size={16} className="text-[#007AFF]" />
                   Whole-INR Coupons
                 </h2>
 
@@ -613,7 +610,7 @@ export const AdminView: React.FC = () => {
                     onChange={(e) => setNewCouponCode(e.target.value.toUpperCase())}
                     placeholder="CODE"
                     required
-                    className="flex-1 min-w-0 px-3 py-2 rounded-xl bg-black/35 border border-white/10 text-xs text-white uppercase focus:outline-none"
+                    className="flex-1 min-w-0 min-h-[40px] px-3 rounded-[10px] bg-[#F2F2F7] border border-[#E5E5EA] text-xs text-[#1C1C1E] uppercase focus:outline-none focus:border-[#007AFF]"
                   />
                   <input
                     type="number"
@@ -623,34 +620,34 @@ export const AdminView: React.FC = () => {
                     onChange={(e) => setNewCouponDiscount(e.target.value)}
                     placeholder="₹ off"
                     required
-                    className="w-20 px-3 py-2 rounded-xl bg-black/35 border border-white/10 text-xs text-white focus:outline-none"
+                    className="w-20 min-h-[40px] px-3 rounded-[10px] bg-[#F2F2F7] border border-[#E5E5EA] text-xs text-[#1C1C1E] focus:outline-none focus:border-[#007AFF]"
                   />
                   <Button type="submit" size="sm" disabled={creatingCoupon} icon={<Plus size={14} />}>
                     Add
                   </Button>
                 </form>
 
-                <div className="space-y-2">
+                <div className="rounded-[12px] border border-[#E5E5EA] divide-y divide-[#E5E5EA]">
                   {overview.coupons.map((c) => (
                     <div
                       key={c.id}
-                      className="rounded-xl bg-black/30 border border-white/10 px-3 py-2 flex items-center justify-between text-xs"
+                      className="px-3 py-2.5 flex items-center justify-between text-xs"
                     >
                       <div>
-                        <span className="font-mono font-bold text-white">{c.code}</span>
-                        <span className="text-emerald-300 ml-2">-₹{c.discountInr}</span>
-                        <span className="text-slate-400 ml-2">({c.usedCount} used)</span>
+                        <span className="font-bold text-[#1C1C1E]">{c.code}</span>
+                        <span className="text-[#007AFF] font-semibold ml-2">-₹{c.discountInr}</span>
+                        <span className="text-[#6E6E73] ml-2">({c.usedCount} used)</span>
                       </div>
                       <button
                         type="button"
                         onClick={() => handleToggleCoupon(c.id)}
-                        className="text-slate-300 hover:text-white"
+                        className="text-[#6E6E73] hover:text-[#1C1C1E]"
                         title="Toggle active"
                       >
                         {c.isActive ? (
-                          <ToggleRight size={20} className="text-emerald-400" />
+                          <ToggleRight size={22} className="text-[#007AFF]" />
                         ) : (
-                          <ToggleLeft size={20} className="text-slate-500" />
+                          <ToggleLeft size={22} className="text-[#6E6E73]" />
                         )}
                       </button>
                     </div>
@@ -658,33 +655,33 @@ export const AdminView: React.FC = () => {
                 </div>
               </GlassCard>
 
-              <GlassCard className="lg:col-span-7 p-5 space-y-4">
+              <GlassCard className="lg:col-span-7 space-y-4">
                 <div className="flex items-center justify-between">
-                  <h2 className="text-base font-bold text-white flex items-center gap-2">
-                    <CheckCircle2 size={16} className="text-emerald-400" />
+                  <h2 className="text-base font-bold text-[#1C1C1E] flex items-center gap-2">
+                    <CheckCircle2 size={16} className="text-[#007AFF]" />
                     Automated Webhook Revenue Ledger
                   </h2>
-                  <span className="text-[11px] text-emerald-400">Zero manual approvals</span>
+                  <span className="text-xs text-[#6E6E73]">Zero manual approvals</span>
                 </div>
 
                 {overview.ledger.length === 0 ? (
-                  <p className="text-xs text-slate-400 py-4">No verified UPI payments recorded yet.</p>
+                  <p className="text-xs text-[#6E6E73] py-3">No verified UPI payments recorded yet.</p>
                 ) : (
-                  <div className="space-y-2 max-h-80 overflow-y-auto pr-1">
+                  <div className="rounded-[12px] border border-[#E5E5EA] divide-y divide-[#E5E5EA] max-h-80 overflow-y-auto">
                     {overview.ledger.map((entry) => (
                       <div
                         key={entry.id}
-                        className="rounded-xl bg-black/30 border border-white/10 px-3.5 py-2.5 flex items-center justify-between gap-3 text-xs"
+                        className="px-3.5 py-2.5 flex items-center justify-between gap-3 text-xs"
                       >
                         <div className="min-w-0">
-                          <div className="font-semibold text-white truncate">{entry.shopName}</div>
-                          <div className="text-[11px] text-slate-400 font-mono truncate">
+                          <div className="font-semibold text-[#1C1C1E] truncate">{entry.shopName}</div>
+                          <div className="text-xs text-[#6E6E73] truncate">
                             {entry.razorpayPaymentId || entry.paymentId}
                           </div>
                         </div>
                         <div className="text-right shrink-0">
-                          <div className="font-bold text-emerald-300">₹{entry.amountInr}</div>
-                          <div className="text-[10px] text-slate-500">
+                          <div className="font-bold text-[#007AFF]">₹{entry.amountInr}</div>
+                          <div className="text-[11px] text-[#6E6E73]">
                             {new Date(entry.recordedAt).toLocaleString('en-IN')}
                           </div>
                         </div>
@@ -697,29 +694,29 @@ export const AdminView: React.FC = () => {
 
             {/* Group Chat Moderation Reports */}
             {overview.reports && overview.reports.length > 0 && (
-              <GlassCard className="p-5 space-y-3">
+              <GlassCard className="space-y-3">
                 <div className="flex items-center justify-between">
-                  <h2 className="text-base font-bold text-white">Group Chat Reports</h2>
-                  <span className="text-xs text-slate-400">{overview.reports.length} total</span>
+                  <h2 className="text-base font-bold text-[#1C1C1E]">Group Chat Reports</h2>
+                  <span className="text-xs text-[#6E6E73]">{overview.reports.length} total</span>
                 </div>
-                <div className="space-y-2">
+                <div className="rounded-[12px] border border-[#E5E5EA] divide-y divide-[#E5E5EA]">
                   {overview.reports.map((r) => (
                     <div
                       key={r.id}
-                      className="rounded-xl bg-black/30 border border-white/10 px-3.5 py-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs"
+                      className="p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs"
                     >
                       <div className="min-w-0">
-                        <div className="font-semibold text-white">
-                          Reported {r.targetUsername ? `@${r.targetUsername}` : 'member'} • by @{r.reporterUsername}
+                        <div className="font-semibold text-[#1C1C1E]">
+                          Reported {r.targetUsername ? `@${r.targetUsername}` : 'group/member'} • by @{r.reporterUsername}
                         </div>
-                        <div className="text-slate-300 mt-0.5">{r.reason}</div>
-                        <div className="text-[10px] text-slate-500 mt-0.5">
+                        <div className="text-[#1C1C1E] mt-0.5">{r.reason}</div>
+                        <div className="text-[11px] text-[#6E6E73] mt-0.5">
                           {new Date(r.createdAt).toLocaleString('en-IN')} • Status: {r.status}
                         </div>
                       </div>
                       <Button
                         size="sm"
-                        variant={r.status === 'resolved' ? 'ghost' : 'secondary'}
+                        variant={r.status === 'resolved' ? 'secondary' : 'primary'}
                         onClick={() => handleResolveReport(r.id)}
                       >
                         {r.status === 'resolved' ? 'Reopen' : 'Mark Resolved'}

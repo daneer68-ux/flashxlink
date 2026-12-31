@@ -1,5 +1,4 @@
 import React, { useEffect } from 'react';
-import { motion, AnimatePresence } from 'framer-motion';
 import { X } from 'lucide-react';
 
 interface ModalProps {
@@ -27,53 +26,40 @@ export const Modal: React.FC<ModalProps> = ({
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [isOpen, onClose]);
 
+  if (!isOpen) return null;
+
   return (
-    <AnimatePresence>
-      {isOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 sm:p-6 overflow-y-auto">
-          {/* Backdrop */}
-          <motion.div
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 overflow-y-auto">
+      <div onClick={onClose} className="fixed inset-0 bg-black/35" />
+
+      <div
+        className={`relative w-full ${maxWidth} bg-white border border-[#E5E5EA] rounded-[12px] p-5 z-10 text-[#1C1C1E]`}
+      >
+        {title ? (
+          <div className="flex items-center justify-between pb-3 border-b border-[#E5E5EA] mb-4">
+            <h3 className="text-lg font-semibold text-[#1C1C1E]">{title}</h3>
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="Close"
+              className="min-w-[44px] min-h-[44px] flex items-center justify-center text-[#007AFF] rounded-[12px] hover:bg-[#F2F2F7]"
+            >
+              <X size={20} />
+            </button>
+          </div>
+        ) : (
+          <button
+            type="button"
             onClick={onClose}
-            className="fixed inset-0 bg-black/70 backdrop-blur-md"
-          />
-
-          {/* Modal Box */}
-          <motion.div
-            initial={{ opacity: 0, scale: 0.95, y: 15 }}
-            animate={{ opacity: 1, scale: 1, y: 0 }}
-            exit={{ opacity: 0, scale: 0.95, y: 15 }}
-            transition={{ type: 'spring', damping: 25, stiffness: 300 }}
-            className={`relative w-full ${maxWidth} bg-[#12141A]/95 border border-white/10 backdrop-blur-2xl rounded-3xl p-6 sm:p-8 shadow-2xl z-10`}
+            aria-label="Close"
+            className="absolute top-2 right-2 min-w-[44px] min-h-[44px] flex items-center justify-center text-[#007AFF] rounded-[12px] hover:bg-[#F2F2F7]"
           >
-            {/* Header */}
-            {title && (
-              <div className="flex items-center justify-between pb-4 border-b border-white/10 mb-6">
-                <h3 className="text-xl font-bold text-white tracking-tight">{title}</h3>
-                <button
-                  onClick={onClose}
-                  className="p-2 text-slate-400 hover:text-white rounded-full hover:bg-white/10 transition-colors"
-                >
-                  <X size={20} />
-                </button>
-              </div>
-            )}
+            <X size={20} />
+          </button>
+        )}
 
-            {!title && (
-              <button
-                onClick={onClose}
-                className="absolute top-5 right-5 p-2 text-slate-400 hover:text-white rounded-full hover:bg-white/10 transition-colors z-20"
-              >
-                <X size={20} />
-              </button>
-            )}
-
-            {children}
-          </motion.div>
-        </div>
-      )}
-    </AnimatePresence>
+        {children}
+      </div>
+    </div>
   );
 };

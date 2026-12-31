@@ -11,8 +11,9 @@ import {
   createScopedDownloadToken,
   ensureUploadsDir,
   extractStoredFilenameFromUrl,
+  getTempChunksDir,
   registerStoredFile,
-  UPLOADS_DIR,
+  resolveSafeUploadPath,
   verifyScopedDownloadToken,
 } from '../utils/fileStorage';
 
@@ -21,14 +22,13 @@ const JWT_SECRET = process.env.JWT_SECRET || 'flashlink_x_jwt_secret_key_2026';
 const router = Router();
 
 ensureUploadsDir();
-const TMP_CHUNKS_ROOT = path.join(UPLOADS_DIR, '.tmp_chunks');
 
 function ensureChunkDir(dirPath: string) {
   if (!fs.existsSync(dirPath)) {
     fs.mkdirSync(dirPath, { recursive: true });
   }
 }
-ensureChunkDir(TMP_CHUNKS_ROOT);
+ensureChunkDir(getTempChunksDir());
 
 const storage = multer.diskStorage({
   destination: (_req, _file, cb) => {
@@ -127,7 +127,9 @@ router.post('/chunked/init', authMiddleware, async (req: AuthRequest, res: Respo
     const finalFilename = `${relayPrefix}${Date.now()}-${Math.round(Math.random() * 1e9)}-${safeOriginal}`;
     const uploadsRoot = ensureUploadsDir();
     const finalPath = path.join(uploadsRoot, finalFilename);
-    const chunkDir = path.join(TMP_CHUNKS_ROOT, uploadId);
+    const tmpChunksRoot = getTempChunksDir();
+    ensureChunkDir(tmpChunksRoot);
+    const chunkDir = path.join(tmpChunksRoot, uploadId);
     ensureChunkDir(chunkDir);
 
     const now = Date.now();
@@ -442,9 +444,9 @@ router.get('/download/:filename', async (req, res): Promise<void> => {
     return;
   }
 
-  const filePath = path.join(UPLOADS_DIR, filename);
+  const filePath = resolveSafeUploadPath(filename);
 
-  if (!filePath.startsWith(UPLOADS_DIR) || !fs.existsSync(filePath)) {
+  if (!filePath || !fs.existsSync(filePath)) {
     res.status(404).json({ error: 'File attachment not found' });
     return;
   }

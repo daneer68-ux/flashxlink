@@ -19,6 +19,7 @@ import billingRoutes, { handleRazorpayWebhook, handleUpiNotifyWebhook } from './
 import adminRoutes from './routes/admin';
 import { prisma, ensureDatabaseSchema } from './config/db';
 import { getRoomMeta } from './utils/roomMeta';
+import { ensureUploadsDir } from './utils/fileStorage';
 
 // Load server/.env if present, plus root .env (platform env vars in Render/Railway take precedence)
 dotenv.config({ path: path.resolve(__dirname, '../.env') });
@@ -53,7 +54,10 @@ const corsOriginResolver = (origin: string | undefined, callback: (err: Error | 
 };
 
 const app = express();
-app.set('trust proxy', 1);
+const trustProxyRaw = process.env.TRUST_PROXY_HOPS?.trim();
+const trustProxySetting =
+  trustProxyRaw && /^\d+$/.test(trustProxyRaw) ? Number(trustProxyRaw) : 1;
+app.set('trust proxy', trustProxySetting);
 app.use(
   cors({
     origin: corsOriginResolver,
@@ -416,8 +420,10 @@ async function startServer() {
   } catch (err) {
     console.warn('[DB] Schema initialization warning:', err);
   }
+  const uploadsPath = ensureUploadsDir();
   server.listen(PORT, '0.0.0.0', () => {
     console.log(`FlashLink X Server running on http://0.0.0.0:${PORT}`);
+    console.log(`Uploads directory: ${uploadsPath}`);
   });
 }
 

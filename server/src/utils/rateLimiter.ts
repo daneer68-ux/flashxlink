@@ -21,11 +21,9 @@ setInterval(() => {
 }, 5 * 60 * 1000).unref();
 
 export function getClientIp(req: Request): string {
-  const xff = req.headers['x-forwarded-for'];
-  if (typeof xff === 'string' && xff.trim()) {
-    return xff.split(',')[0].trim();
-  }
-  return req.ip || req.socket?.remoteAddress || 'unknown';
+  // Never trust raw caller-supplied X-Forwarded-For directly; rely strictly on Express's trust-proxy resolved req.ip.
+  const raw = (req.ip || req.socket?.remoteAddress || 'unknown').trim();
+  return raw.startsWith('::ffff:') ? raw.slice(7) : raw;
 }
 
 export function checkIpRateLimit(

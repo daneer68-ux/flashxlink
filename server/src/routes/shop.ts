@@ -13,7 +13,7 @@ import {
   ensureUploadsDir,
   extractStoredFilenameFromUrl,
   registerStoredFile,
-  UPLOADS_DIR,
+  resolveSafeUploadPath,
 } from '../utils/fileStorage';
 
 const router = Router();
@@ -780,6 +780,9 @@ router.post(
       const cleanSlug = req.params.slug.trim().toLowerCase();
       const shop = await prisma.shop.findUnique({ where: { slug: cleanSlug } });
       if (!shop) {
+        if (req.file?.path && fs.existsSync(req.file.path)) {
+          try { fs.unlinkSync(req.file.path); } catch {}
+        }
         res.status(404).json({ error: 'Print shop not found' });
         return;
       }
@@ -881,8 +884,8 @@ router.post('/public/:slug/submit-chunked', authMiddleware, async (req: AuthRequ
       return;
     }
 
-    const diskPath = path.join(UPLOADS_DIR, storedFilename);
-    if (!diskPath.startsWith(UPLOADS_DIR) || !fs.existsSync(diskPath)) {
+    const diskPath = resolveSafeUploadPath(storedFilename);
+    if (!diskPath || !fs.existsSync(diskPath)) {
       res.status(404).json({ error: 'Uploaded file not found on server.' });
       return;
     }

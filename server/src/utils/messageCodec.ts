@@ -56,10 +56,42 @@ export function decodeMessageContent(rawContent: string): DecodedMessage {
   }
 
   if (rawContent.startsWith(META_PREFIX)) {
-    const endIdx = rawContent.indexOf(META_SUFFIX, META_PREFIX.length);
-    if (endIdx !== -1) {
-      const jsonStr = rawContent.slice(META_PREFIX.length, endIdx);
-      const body = rawContent.slice(endIdx + META_SUFFIX.length);
+    const startIdx = META_PREFIX.length;
+    let depth = 0;
+    let inString = false;
+    let escaped = false;
+    let jsonEndIdx = -1;
+
+    for (let i = startIdx; i < rawContent.length; i++) {
+      const ch = rawContent[i];
+      if (escaped) {
+        escaped = false;
+        continue;
+      }
+      if (inString) {
+        if (ch === '\\') escaped = true;
+        else if (ch === '"') inString = false;
+        continue;
+      }
+      if (ch === '"') {
+        inString = true;
+      } else if (ch === '{') {
+        depth += 1;
+      } else if (ch === '}') {
+        depth -= 1;
+        if (depth === 0) {
+          if (rawContent.startsWith(META_SUFFIX, i + 1)) {
+            jsonEndIdx = i + 1;
+          }
+          break;
+        }
+      }
+    }
+
+    const fallbackEndIdx = jsonEndIdx !== -1 ? jsonEndIdx : rawContent.indexOf(META_SUFFIX, startIdx);
+    if (fallbackEndIdx !== -1) {
+      const jsonStr = rawContent.slice(startIdx, fallbackEndIdx);
+      const body = rawContent.slice(fallbackEndIdx + META_SUFFIX.length);
       try {
         const parsed = JSON.parse(jsonStr) as MessageMetaPayload;
         return {

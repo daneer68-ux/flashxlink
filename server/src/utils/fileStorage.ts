@@ -1,12 +1,26 @@
 import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
+import dotenv from 'dotenv';
 import jwt from 'jsonwebtoken';
 import { prisma } from '../config/db';
 import { decodeMessageContent } from './messageCodec';
 import { getRoomMeta } from './roomMeta';
 
-export const UPLOADS_DIR = path.resolve(__dirname, '../../uploads');
+dotenv.config({ path: path.resolve(__dirname, '../../.env') });
+dotenv.config();
+
+/** Resolves the configurable upload root (`UPLOAD_DIR` or `<repo>/server/uploads`). */
+export function getUploadsDir(): string {
+  const configured = process.env.UPLOAD_DIR?.trim();
+  return configured ? path.resolve(configured) : path.resolve(__dirname, '../../uploads');
+}
+
+export function getTempChunksDir(): string {
+  return path.join(getUploadsDir(), '.tmp_chunks');
+}
+
+export const UPLOADS_DIR = getUploadsDir();
 const JWT_SECRET = process.env.JWT_SECRET || 'flashlink_x_jwt_secret_key_2026';
 
 // Dedicated HMAC key derived solely for short-lived scoped file download tickets (rejects login JWTs)
@@ -16,10 +30,21 @@ const DOWNLOAD_TICKET_SECRET = crypto
   .digest('hex');
 
 export function ensureUploadsDir(): string {
-  if (!fs.existsSync(UPLOADS_DIR)) {
-    fs.mkdirSync(UPLOADS_DIR, { recursive: true });
+  const uploadsDir = getUploadsDir();
+  if (!fs.existsSync(uploadsDir)) {
+    fs.mkdirSync(uploadsDir, { recursive: true });
   }
-  return UPLOADS_DIR;
+  return uploadsDir;
+}
+
+/** Resolves a stored filename safely inside the configured upload directory. */
+export function resolveSafeUploadPath(rawFilename?: string | null): string | null {
+  const safeName = path.basename(rawFilename || '');
+  if (!safeName || safeName === '.' || safeName === '..') return null;
+  const uploadsRoot = path.resolve(getUploadsDir());
+  const resolved = path.resolve(uploadsRoot, safeName);
+  if (!resolved.startsWith(uploadsRoot + path.sep)) return null;
+  return resolved;
 }
 
 /** Extracts safe local upload filename from URL like /api/files/download/<file>?inline=1. */
@@ -194,8 +219,8 @@ export async function deleteStoredFileIfUnreferenced(fileUrl?: string | null): P
 
   await prisma.storedFile.deleteMany({ where: { filename } }).catch(() => {});
 
-  const targetPath = path.join(UPLOADS_DIR, filename);
-  if (!targetPath.startsWith(UPLOADS_DIR)) return false;
+  const targetPath = resolveSafeUploadPath(filename);
+  if (!targetPath) return false;
   try {
     if (fs.existsSync(targetPath)) {
       fs.unlinkSync(targetPath);
